@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f0f12">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Clips">
+  <title>Clips</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main id="app">
+    <!-- Laden -->
+    <section id="screen-loading" class="screen active">
+      <div class="center"><p class="hint">Lade …</p></div>
+    </section>
+
+    <!-- Beitreten -->
+    <section id="screen-join" class="screen">
+      <header class="top">
+        <h1>Clips</h1>
+        <p class="sub">Tritt deiner Gruppe bei</p>
+      </header>
+      <form id="join-form" class="form" autocomplete="off">
+        <p id="install-hint" class="note" hidden>
+          <strong>Erst installieren:</strong> Tippe unten auf „Teilen“ → „Zum Home-Bildschirm“
+          und öffne Clips dann von dort. Sonst bekommst du keine Erinnerungen und
+          musst dich später neu anmelden.
+        </p>
+        <label>Einladungscode
+          <input id="join-code" required maxlength="12" autocapitalize="characters" spellcheck="false">
+        </label>
+        <label>Dein Name
+          <input id="join-name" required maxlength="30" autocapitalize="words">
+        </label>
+        <label>4-stellige PIN
+          <input id="join-pin" required type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4">
+          <span class="field-hint">Merk sie dir – du brauchst sie bei einem neuen Handy.</span>
+        </label>
+        <button class="btn primary" type="submit" id="btn-join">Beitreten</button>
+      </form>
+    </section>
+
+    <!-- Start -->
+    <section id="screen-home" class="screen">
+      <header class="top">
+        <h1>Clips</h1>
+        <p class="sub" id="window-info">…</p>
+      </header>
+      <ul id="members" class="members" aria-label="Wer hat heute schon aufgenommen"></ul>
+      <div class="center">
+        <button id="btn-open-camera" class="btn-record-big" aria-label="Kamera öffnen">
+          <span class="dot"></span>
+        </button>
+        <p class="hint" id="record-hint">Tippe, um deinen 5-Sekunden-Clip aufzunehmen</p>
+      </div>
+    </section>
+
+    <!-- Kamera -->
+    <section id="screen-camera" class="screen">
+      <video id="live" autoplay playsinline muted></video>
+      <div class="cam-overlay">
+        <div class="cam-top">
+          <button id="btn-close-camera" class="btn-icon" aria-label="Schließen">✕</button>
+          <button id="btn-flip" class="btn-icon" aria-label="Kamera wechseln">⟲</button>
+        </div>
+        <div class="cam-bottom">
+          <div class="ring-wrap">
+            <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
+              <circle class="ring-bg" cx="50" cy="50" r="45"></circle>
+              <circle id="ring-progress" class="ring-fg" cx="50" cy="50" r="45"></circle>
+            </svg>
+            <button id="btn-record" class="btn-record" aria-label="Aufnahme starten">
+              <span id="countdown"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+      <p id="cam-error" class="cam-error" hidden></p>
+    </section>
+
+    <!-- Vorschau -->
+    <section id="screen-preview" class="screen">
+      <video id="playback" playsinline loop></video>
+      <div class="preview-bar">
+        <p class="meta" id="clip-meta"></p>
+        <div class="row">
+          <button id="btn-retake" class="btn secondary">Nochmal</button>
+          <button id="btn-upload" class="btn primary">Hochladen</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
