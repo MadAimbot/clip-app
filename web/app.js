@@ -90,15 +90,39 @@ const currentRoom = () => state.me?.rooms.find((r) => r.id === state.roomId) || 
 // =====================================================================
 // Zeitfenster
 // =====================================================================
+// Fenster des Raums (vom Admin einstellbar). Minuten ab Mitternacht → Sekunden.
+const DEFAULT_MINS = WINDOWS.flatMap((w) => [w.start * 60, w.end * 60]);
+function toWins(mins) {
+  const m = Array.isArray(mins) && mins.length === 6 ? mins : DEFAULT_MINS;
+  return WINDOWS.map((w, i) => ({ label: w.label, start: m[2 * i] * 60, end: m[2 * i + 1] * 60 }));
+}
+function wins() {
+  const t = state.today;
+  // Nach Mitternacht, bevor neu geladen wurde: die "morgen"-Zeiten gelten schon
+  if (t && t.day !== api.berlinNow().date) return toWins(t.windows_tomorrow);
+  return toWins(t?.windows);
+}
+function winsTomorrow() {
+  const t = state.today;
+  return toWins(t && t.day === api.berlinNow().date ? t.windows_tomorrow : null);
+}
+// 43200 → "12", 45000 → "12:30"
+function hm(sec) {
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+  return m ? `${h}:${String(m).padStart(2, '0')}` : `${h}`;
+}
+const winText = (w) => `${hm(w.start)}–${hm(w.end)} Uhr`;
+
 function windowState() {
   const { sec } = api.berlinNow();
-  for (let i = 0; i < WINDOWS.length; i++) {
-    const w = WINDOWS[i];
-    if (sec >= w.start * 3600 && sec < w.end * 3600) return { active: i, endsIn: w.end * 3600 - sec };
+  const W = wins();
+  for (let i = 0; i < W.length; i++) {
+    const w = W[i];
+    if (sec >= w.start && sec < w.end) return { active: i, endsIn: w.end - sec };
   }
-  const next = WINDOWS.findIndex((w) => w.start * 3600 > sec);
-  if (next >= 0) return { active: -1, next, startsIn: WINDOWS[next].start * 3600 - sec };
-  return { active: -1, next: 0, startsIn: 86400 - sec + WINDOWS[0].start * 3600, tomorrow: true };
+  const next = W.findIndex((w) => w.start > sec);
+  if (next >= 0) return { active: -1, next, startsIn: W[next].start - sec };
+  return { active: -1, next: 0, startsIn: 86400 - sec + winsTomorrow()[0].start, tomorrow: true };
 }
 
 function fmt(s) {
@@ -132,12 +156,12 @@ function renderHeader() {
 function renderSlots() {
   const ws = windowState();
   const { sec } = api.berlinNow();
-  $('slots').replaceChildren(...WINDOWS.map((w, i) => {
+  $('slots').replaceChildren(...wins().map((w, i) => {
     const active = ws.active === i;
-    const past = sec >= w.end * 3600;
+    const past = sec >= w.end;
     const el = h('div', { class: `slot${active ? ' active' : ''}${past && !active ? ' past' : ''}`, role: 'listitem' },
       h('div', { class: 'slot-label' }, w.label),
-      h('div', { class: 'slot-time tabular' }, `${w.start}–${w.end} Uhr`));
+      h('div', { class: 'slot-time tabular' }, winText(w)));
     if (myDone(i)) el.append(h('span', { class: 'check', html: ICON.check, 'aria-label': 'Clip hochgeladen' }));
     return el;
   }));
@@ -152,30 +176,31 @@ function renderStatus() {
   btn.setAttribute('aria-disabled', String(!can));
 
   const label = $('status-label'), timer = $('status-timer'), hint = $('record-hint');
+  const W = wins();
   if (!state.roomId) {
     label.textContent = 'Kein Raum zugeteilt';
     timer.textContent = '–:––:––';
     hint.textContent = '';
   } else if (ws.active >= 0 && !myDone(ws.active)) {
-    const w = WINDOWS[ws.active];
+    const w = W[ws.active];
     label.textContent = `${w.label} läuft – noch`;
     timer.textContent = fmt(ws.endsIn);
     hint.textContent = 'Tippe, um deinen 5-Sekunden-Clip aufzunehmen';
   } else if (ws.active >= 0) {
     const { sec } = api.berlinNow();
-    const nxt = WINDOWS[ws.active + 1];
+    const nxt = W[ws.active + 1];
     label.textContent = nxt ? `${nxt.label} beginnt in` : 'Morgen geht’s weiter in';
-    timer.textContent = fmt(nxt ? nxt.start * 3600 - sec : 86400 - sec + WINDOWS[0].start * 3600);
-    hint.textContent = `Dein ${WINDOWS[ws.active].label}-Clip ist drin ✓`;
+    timer.textContent = fmt(nxt ? nxt.start - sec : 86400 - sec + winsTomorrow()[0].start);
+    hint.textContent = `Dein ${W[ws.active].label}-Clip ist drin ✓`;
   } else {
-    const w = WINDOWS[ws.next];
+    const w = ws.tomorrow ? winsTomorrow()[ws.next] : W[ws.next];
     label.textContent = ws.tomorrow ? `Morgen ${w.label} in` : `${w.label} beginnt in`;
     timer.textContent = fmt(ws.startsIn);
     hint.textContent = 'Bis dahin ist die Kamera gesperrt';
   }
 
   if (!$('camera').hidden && ws.active >= 0) {
-    $('cam-slot').textContent = `${WINDOWS[ws.active].label} · noch ${fmt(ws.endsIn)}`;
+    $('cam-slot').textContent = `${W[ws.active].label} · noch ${fmt(ws.endsIn)}`;
   }
 
   // Fenstergrenze überschritten → Stand neu laden
@@ -314,6 +339,7 @@ const sheets = {
   account: new Sheet($('sheet-account')),
   admin: new Sheet($('sheet-admin')),
   code: new Sheet($('sheet-code')),
+  times: new Sheet($('sheet-times')),
   film: new Sheet($('sheet-film'), { onClose: stopFilm }),
 };
 const sheetByEl = new Map(Object.values(sheets).map((s) => [s.el, s]));
@@ -370,7 +396,7 @@ function tourSteps() {
     { target: '#btn-room', title: 'Dein Raum',
       text: 'Hier steht, in welchem Raum du gerade bist. Bist du in mehreren Räumen, tippst du hier und wechselst. Jeder Raum hat eigene Clips und Filme.' },
     { target: '#slots', radius: 18, title: 'Drei Fenster am Tag',
-      text: 'Mittags 12–15, nachmittags 16–19, abends 20–23 Uhr. Das aktuelle Fenster leuchtet gelb, ein Haken heißt: dein Clip ist drin.' },
+      text: `Mittags, nachmittags und abends – in diesem Raum: ${minsText(state.today?.windows)}. Das aktuelle Fenster leuchtet gelb, ein Haken heißt: dein Clip ist drin.` },
     { target: '.hero-timer', title: 'Countdown',
       text: 'Zeigt, wie lange das Fenster noch offen ist – oder wann das nächste beginnt.' },
     { target: '#btn-record-open', pad: 10, round: true, title: 'Aufnehmen',
@@ -381,7 +407,7 @@ function tourSteps() {
       text: 'Nach 23 Uhr schneidet der Mac den Tagesfilm: alle Clips eines Fensters gleichzeitig im Split-Screen. Am Jahresende kommt hier der Rückblick.' },
     { target: '#btn-account', title: 'Dein Account',
       text: admin
-        ? 'Profil, Abmelden und diese Tour. Als Admin findest du hier auch „Räume & Accounts“: Räume anlegen, Leute hinzufügen und Codes erneuern.'
+        ? 'Profil, Abmelden und diese Tour. Als Admin findest du hier auch „Räume & Accounts“: Räume anlegen, Upload-Zeiten ändern, Leute hinzufügen und Codes erneuern.'
         : 'Profil, Abmelden und diese Tour findest du hier. Deinen Code behältst du für dich.' },
     isStandalone
       ? { title: 'Fertig!', text: 'Das war’s. Viel Spaß beim Filmen!' }
@@ -460,9 +486,16 @@ function chip(label, pressed, onToggle) {
 
 function renderAdmin() {
   $('admin-rooms').replaceChildren(...admin.rooms.map((r) =>
-    h('li', { class: 'room-admin-row' },
-      h('span', {}, r.name),
-      h('span', { class: 'secondary tabular' }, `${r.members} ${r.members === 1 ? 'Mitglied' : 'Mitglieder'}`))));
+    h('li', {},
+      h('button', { class: 'row-btn room-admin-btn pressable', onclick: () => openTimes(r),
+                    'aria-label': `Zeiten für ${r.name} ändern` },
+        h('span', { class: 'room-admin-text' },
+          h('span', {}, r.name),
+          h('span', { class: 'secondary tabular room-admin-times' },
+            `${r.members} ${r.members === 1 ? 'Mitglied' : 'Mitglieder'} · ${minsText(r.windows)}`),
+          r.planned ? h('span', { class: 'room-admin-planned tabular' },
+            `Ab ${germanDay(r.planned.from)}: ${minsText(r.planned.mins)}`) : null),
+        h('span', { html: ICON.chev })))));
 
   $('new-acc-colors').replaceChildren(...COLORS.map((c) =>
     h('button', {
@@ -516,6 +549,65 @@ async function resetCode(acc) {
     toast(errMsg(e));
   }
 }
+
+// ---------- Upload-Zeiten pro Raum ----------
+let timesRoom = null;
+const toHHMM = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`;
+const fromHHMM = (v) => { const [hh, mm] = String(v).split(':').map(Number); return hh * 60 + mm; };
+const minsText = (m) => toWins(m).map((w) => `${hm(w.start)}–${hm(w.end)}`).join(' · ') + ' Uhr';
+const germanDay = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
+
+function fillTimes(m) {
+  $('times-rows').replaceChildren(...WINDOWS.map((w, i) =>
+    h('li', { class: 'times-row' },
+      h('span', { class: 'times-label' }, w.label),
+      h('input', { type: 'time', step: '300', value: toHHMM(m[2 * i]), 'data-i': String(2 * i),
+                   'aria-label': `${w.label}, Beginn`, class: 'tabular' }),
+      h('span', { class: 'secondary', 'aria-hidden': 'true' }, '–'),
+      h('input', { type: 'time', step: '300', value: toHHMM(m[2 * i + 1]), 'data-i': String(2 * i + 1),
+                   'aria-label': `${w.label}, Ende`, class: 'tabular' }))));
+}
+
+function openTimes(room) {
+  timesRoom = room;
+  $('times-title').textContent = room.name;
+  $('times-now').textContent = `Heute: ${minsText(room.windows)}`;
+  $('times-planned').hidden = !room.planned;
+  $('times-planned').textContent = room.planned ? `Ab ${germanDay(room.planned.from)}: ${minsText(room.planned.mins)}` : '';
+  fillTimes(room.planned?.mins || room.windows || DEFAULT_MINS);
+  sheets.times.open();
+}
+
+function readTimes() {
+  const m = [];
+  $('times-rows').querySelectorAll('input').forEach((inp) => { m[Number(inp.dataset.i)] = inp.value ? fromHHMM(inp.value) : NaN; });
+  return m;
+}
+
+function checkTimes(m) {
+  if (m.length !== 6 || m.some((x) => !Number.isFinite(x))) return 'Bitte alle Zeiten ausfüllen.';
+  if (m.some((x) => x % 5)) return 'Bitte Zeiten in 5-Minuten-Schritten wählen.';
+  for (let i = 0; i < 3; i++) if (m[2 * i + 1] - m[2 * i] < 30) return `${WINDOWS[i].label}: mindestens 30 Minuten.`;
+  if (m[2] < m[1] || m[4] < m[3]) return 'Die Fenster müssen der Reihe nach kommen und dürfen sich nicht überschneiden.';
+  if (m[5] > 23 * 60) return 'Das letzte Fenster muss spätestens um 23:00 Uhr enden.';
+  return '';
+}
+
+$('btn-times-default').addEventListener('click', () => fillTimes(DEFAULT_MINS));
+$('btn-times-save').addEventListener('click', async () => {
+  const m = readTimes();
+  const err = checkTimes(m);
+  if (err) return toast(err);
+  try {
+    const from = await api.adminSetRoomWindows(timesRoom.id, m);
+    sheets.times.close();
+    toast(`Gespeichert – gilt ab ${germanDay(from)}`);
+    loadAdmin();
+    if (timesRoom.id === state.roomId) refreshToday();
+  } catch (e) {
+    toast(errMsg(e));
+  }
+});
 
 $('form-room').addEventListener('submit', async (e) => {
   e.preventDefault();

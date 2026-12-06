@@ -229,6 +229,27 @@
       </div>
     </section>
 
+    <!-- Upload-Zeiten eines Raums (Admin) -->
+    <section class="sheet" id="sheet-times" hidden role="dialog" aria-modal="true" aria-labelledby="times-title">
+      <div class="sheet-handle">
+        <span class="grabber"></span>
+        <div class="sheet-titlebar">
+          <h2 id="times-title">Zeiten</h2>
+          <button class="text-btn pressable" data-close>Abbrechen</button>
+        </div>
+      </div>
+      <div class="sheet-body">
+        <p class="secondary times-info tabular" id="times-now"></p>
+        <p class="times-info times-planned tabular" id="times-planned" hidden></p>
+        <ul class="list material" id="times-rows"></ul>
+        <p class="footnote">Änderungen gelten ab morgen, der heutige Tag läuft wie geplant weiter. Jedes Fenster mindestens 30 Minuten, der Reihe nach, das letzte endet spätestens um 23:00 Uhr.</p>
+        <div class="row">
+          <button class="btn btn-secondary pressable" id="btn-times-default">Standard</button>
+          <button class="btn btn-yellow pressable" id="btn-times-save">Speichern</button>
+        </div>
+      </div>
+    </section>
+
     <!-- Film ansehen -->
     <section class="sheet sheet-large sheet-film" id="sheet-film" hidden role="dialog" aria-modal="true" aria-label="Film">
       <div class="sheet-handle">

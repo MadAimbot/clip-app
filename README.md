@@ -4,7 +4,7 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
 
 ## Entscheidungen
 
-- **Zeitfenster (jeden Tag gleich):** Mittags 12–15, Nachmittags 16–19, Abends 20–23 Uhr. Das aktive Fenster wird automatisch zugewiesen.
+- **Zeitfenster:** Standard Mittags 12–15, Nachmittags 16–19, Abends 20–23 Uhr. Der Admin kann sie pro Raum ändern (immer 3 Fenster, je mind. 30 Min, spätestens bis 23 Uhr). Änderungen gelten ab dem nächsten Tag. Das aktive Fenster wird automatisch zugewiesen.
 - **Strenge 1-Clip-Sperre** pro Person, Raum und Fenster, ohne Überschreiben. Abgesichert in der Datenbank (`unique`) und im Speicher (nur Insert-Regel).
 - **Kamera:** außerhalb der Fenster und nach dem Upload gesperrt, mit Live-Countdown. Aufnahme stoppt fest nach 5,0 s (MediaRecorder ohne Timeslice). Fallback: Video aus Datei oder Systemkamera.
 - **Accounts:** keine Registrierung. Nur der Admin legt Accounts an (Name, Profilfarbe, Räume). Jeder bekommt einen persönlichen Code `XX-0000`, gespeichert als bcrypt-Hash. Nach 10 Fehlversuchen wird gesperrt; „Neuer Code“ macht alten Code und alle Sitzungen ungültig.
@@ -26,7 +26,7 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
 
 ## Einrichtung
 
-1. **Datenbank:** `supabase/002_accounts_raeume.sql` bis `supabase/005_schnitt_github.sql` der Reihe nach je einmal im Supabase SQL Editor ausführen. (`schema.sql` ist die alte Version 1 und wird ersetzt.)
+1. **Datenbank:** `supabase/002_accounts_raeume.sql` bis `supabase/006_zeiten_pro_raum.sql` der Reihe nach je einmal im Supabase SQL Editor ausführen. (`schema.sql` ist die alte Version 1 und wird ersetzt.)
 2. **Schlüssel:** `cp mac/.env.example mac/.env` und den Secret Key (`sb_secret_…`) eintragen.
 3. **Start-Accounts:** Namen in `mac/start-accounts.local.txt` eintragen, dann
    ```bash

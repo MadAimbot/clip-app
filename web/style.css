@@ -424,6 +424,27 @@ svg { display: block; }
 .badge.warn { background: rgba(255, 69, 58, 0.2); color: var(--red); }
 .small-btn { font-size: 14px; font-weight: 600; color: var(--yellow); padding: 6px 2px; }
 .room-admin-row { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 16px; }
+.room-admin-btn { padding-top: 10px; padding-bottom: 10px; }
+.room-admin-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.room-admin-times { font-size: 14px; }
+.room-admin-planned { font-size: 13px; color: var(--yellow); }
+
+/* Upload-Zeiten (Admin) */
+.times-info { margin: 0 4px 6px; font-size: 15px; }
+.times-planned { color: var(--yellow); margin-bottom: 12px; }
+.times-row { display: grid; grid-template-columns: minmax(0, 1fr) 84px 10px 84px; align-items: center; gap: 6px; min-height: 54px; padding: 0 12px 0 16px; }
+.times-label { font-size: 16px; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.times-row > .secondary { text-align: center; }
+.times-row input::-webkit-calendar-picker-indicator { display: none; }
+.times-row input {
+  width: 100%; min-width: 0; height: 36px; padding: 0 6px; text-align: center; border: 0; border-radius: 9px; outline: 0;
+  background: var(--fill-2); color: var(--label); font: inherit; font-size: 17px;
+  font-variant-numeric: tabular-nums; color-scheme: dark;
+}
+.times-row input:focus-visible { box-shadow: 0 0 0 2px var(--yellow); }
+#sheet-times .list { margin-top: 6px; }
+#sheet-times .row { margin-top: 18px; }
+#sheet-times .row .btn { flex: 1; }
 
 .code-big {
   margin: 10px 0 6px;

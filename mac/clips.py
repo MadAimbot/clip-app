@@ -347,7 +347,24 @@ def german_date(d: dt.date, weekday=True):
     return f"{WEEKDAYS[d.weekday()]}, {s}" if weekday else s
 
 
-def build_day_film(room_name, day, members_count, clips_by_slot, out: Path, workdir: Path):
+def hm(mins):
+    h, m = divmod(int(mins), 60)
+    return f"{h}" if m == 0 else f"{h}:{m:02d}"
+
+
+def windows_for(sb, room_id, day):
+    """Vom Admin eingestellte Fenster (6 Werte in Minuten) oder None = Standard."""
+    try:
+        rows = sb.select("room_schedules", f"room_id=eq.{room_id}&valid_from=lte.{day}"
+                                           f"&select=mins&order=valid_from.desc&limit=1")
+        if rows and len(rows[0]["mins"]) == 6:
+            return rows[0]["mins"]
+    except Exception:
+        pass
+    return None
+
+
+def build_day_film(room_name, day, members_count, clips_by_slot, out: Path, workdir: Path, windows=None):
     """clips_by_slot: {slot: [{path,name,color,db}]} → (Dauer, Kapitel-Metadaten)"""
     parts, chapters = [], []
     slots = [s for s in (1, 2, 3) if clips_by_slot.get(s)]
@@ -358,6 +375,8 @@ def build_day_film(room_name, day, members_count, clips_by_slot, out: Path, work
     parts.append(intro)
     for s in slots:
         label, a, b = SLOTS[s]
+        if windows:
+            a, b = hm(windows[2 * s - 2]), hm(windows[2 * s - 1])
         cs = sorted(clips_by_slot[s], key=lambda c: c["name"].lower())
         part = workdir / f"kapitel_{s}.mp4"
         render_chapter(cs, label, f"{a}–{b} Uhr · {len(cs)} von {members_count} dabei", part, workdir)
@@ -472,7 +491,8 @@ def cut_day(sb, room_id, day: dt.date, root=None):
         if not by_slot:
             return
         out = tmp / "tagesfilm.mp4"
-        duration, chapters = build_day_film(room["name"], day, members_count, by_slot, out, tmp)
+        duration, chapters = build_day_film(room["name"], day, members_count, by_slot, out, tmp,
+                                            windows_for(sb, room_id, day))
         film_path = f"{room_id}/{day}.mp4"
         sb.upload("films", film_path, out)
 

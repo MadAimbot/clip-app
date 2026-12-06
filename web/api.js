@@ -79,3 +79,5 @@ export const adminCreateAccount = (name, color, roomIds) =>
 export const adminSetAccountRooms = (accountId, roomIds) =>
   rpc('admin_set_account_rooms', { p_account: accountId, p_room_ids: roomIds });
 export const adminResetCode = (accountId) => rpc('admin_reset_code', { p_account: accountId });
+export const adminSetRoomWindows = (roomId, mins) =>
+  rpc('admin_set_room_windows', { p_room: roomId, p_mins: mins });
