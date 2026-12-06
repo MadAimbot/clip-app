@@ -104,7 +104,9 @@ class Supabase:
             with urllib.request.urlopen(req, timeout=300) as r:
                 content = r.read()
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"{method} {path} → {e.code}: {e.read().decode(errors='replace')[:400]}")
+            err = RuntimeError(f"{method} {path} → {e.code}: {e.read().decode(errors='replace')[:400]}")
+            err.status = e.code
+            raise err
         if raw:
             return content
         return json.loads(content) if content else None
@@ -388,8 +390,17 @@ def label(room):
     return f"Raum {room['id'][:4]}" if CI else room["name"]
 
 
+def safe_error(e):
+    """Fehlerbeschreibung ohne Inhalte: Typ, HTTP-Status, Codezeilen (für öffentliche Logs)."""
+    import traceback
+    where = " ← ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}"
+                       for f in reversed(traceback.extract_tb(e.__traceback__)[-4:]))
+    status = f" HTTP {e.status}" if getattr(e, "status", None) else ""
+    return f"{type(e).__name__}{status} @ {where}"
+
+
 def fail(what, e):
-    log(f"FEHLER {what}: {type(e).__name__}" if CI else f"FEHLER {what}: {e}")
+    log(f"FEHLER {what}: {safe_error(e)}" if CI else f"FEHLER {what}: {e}")
 
 
 def hours_since_close(day: dt.date, now=None):
@@ -769,5 +780,5 @@ if __name__ == "__main__":
     except Exception as e:      # auf GitHub keine Details (öffentliche Logs)
         if not CI:
             raise
-        log(f"FEHLER: {type(e).__name__}")
+        log(f"FEHLER: {safe_error(e)}")
         sys.exit(1)
