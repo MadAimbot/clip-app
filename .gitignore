@@ -2,6 +2,13 @@
 .claude/
 .env
 .env.*
+!.env.example
 node_modules/
-# Lokales Video-Archiv des Mac-Skripts (kommt später)
+__pycache__/
+# Private Dateien: echte Namen, Zugangscodes, Lock
+*.local.*
+mac/.lock
+mac/.build/
+# Lokales Video-Archiv
 archive/
+.mcp.json

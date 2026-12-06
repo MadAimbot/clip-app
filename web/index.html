@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#0f0f12">
+  <meta name="theme-color" content="#000000">
+  <meta name="color-scheme" content="dark">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Clips">
@@ -14,90 +15,250 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main id="app">
+  <div id="app">
     <!-- Laden -->
-    <section id="screen-loading" class="screen active">
-      <div class="center"><p class="hint">Lade …</p></div>
+    <section id="screen-loading" class="screen active" aria-busy="true">
+      <div class="spinner" aria-label="Lädt"></div>
     </section>
 
-    <!-- Beitreten -->
-    <section id="screen-join" class="screen">
-      <header class="top">
-        <h1>Clips</h1>
-        <p class="sub">Tritt deiner Gruppe bei</p>
-      </header>
-      <form id="join-form" class="form" autocomplete="off">
-        <p id="install-hint" class="note" hidden>
-          <strong>Erst installieren:</strong> Tippe unten auf „Teilen“ → „Zum Home-Bildschirm“
-          und öffne Clips dann von dort. Sonst bekommst du keine Erinnerungen und
-          musst dich später neu anmelden.
+    <!-- Login -->
+    <section id="screen-login" class="screen">
+      <div class="login-wrap">
+        <img class="login-icon" src="apple-touch-icon.png" alt="" width="84" height="84">
+        <h1 class="large-title">Clips</h1>
+        <p class="secondary">Melde dich mit deinem persönlichen Code an.</p>
+        <p id="install-hint" class="callout" hidden>
+          <strong>Tipp:</strong> Öffne Clips in Safari, tippe auf „Teilen“ und dann auf
+          „Zum Home-Bildschirm“. Danach meldest du dich dort an.
         </p>
-        <label>Einladungscode
-          <input id="join-code" required maxlength="12" autocapitalize="characters" spellcheck="false">
-        </label>
-        <label>Dein Name
-          <input id="join-name" required maxlength="30" autocapitalize="words">
-        </label>
-        <label>4-stellige PIN
-          <input id="join-pin" required type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4">
-          <span class="field-hint">Merk sie dir – du brauchst sie bei einem neuen Handy.</span>
-        </label>
-        <button class="btn primary" type="submit" id="btn-join">Beitreten</button>
-      </form>
-    </section>
-
-    <!-- Start -->
-    <section id="screen-home" class="screen">
-      <header class="top">
-        <h1>Clips</h1>
-        <p class="sub" id="window-info">…</p>
-      </header>
-      <ul id="members" class="members" aria-label="Wer hat heute schon aufgenommen"></ul>
-      <div class="center">
-        <button id="btn-open-camera" class="btn-record-big" aria-label="Kamera öffnen">
-          <span class="dot"></span>
-        </button>
-        <p class="hint" id="record-hint">Tippe, um deinen 5-Sekunden-Clip aufzunehmen</p>
+        <form id="login-form" autocomplete="on" novalidate>
+          <div class="field-group material">
+            <label class="field">
+              <span class="sr-only">Vorname</span>
+              <input id="login-name" name="username" placeholder="Dein Vorname" autocomplete="username"
+                     autocapitalize="words" spellcheck="false" required maxlength="30">
+            </label>
+            <label class="field">
+              <span class="sr-only">Zugangs-Code</span>
+              <input id="login-code" name="password" placeholder="XX-0000" autocomplete="current-password"
+                     autocapitalize="characters" spellcheck="false" required maxlength="7" class="tabular">
+            </label>
+          </div>
+          <button class="btn btn-primary pressable" id="btn-login" type="submit">Anmelden</button>
+        </form>
+        <p class="footnote">Keinen Code? Den bekommst du vom Admin deiner Gruppe.</p>
       </div>
     </section>
 
-    <!-- Kamera -->
-    <section id="screen-camera" class="screen">
-      <video id="live" autoplay playsinline muted></video>
-      <div class="cam-overlay">
-        <div class="cam-top">
-          <button id="btn-close-camera" class="btn-icon" aria-label="Schließen">✕</button>
-          <button id="btn-flip" class="btn-icon" aria-label="Kamera wechseln">⟲</button>
-        </div>
-        <div class="cam-bottom">
-          <div class="ring-wrap">
-            <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
-              <circle class="ring-bg" cx="50" cy="50" r="45"></circle>
-              <circle id="ring-progress" class="ring-fg" cx="50" cy="50" r="45"></circle>
-            </svg>
-            <button id="btn-record" class="btn-record" aria-label="Aufnahme starten">
-              <span id="countdown"></span>
-            </button>
+    <!-- Hauptansicht -->
+    <section id="screen-main" class="screen">
+      <header class="nav">
+        <button id="btn-room" class="room-switch pressable" aria-haspopup="dialog">
+          <span id="room-dot" class="dot-sm"></span>
+          <span id="room-name">–</span>
+          <svg class="chev" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="btn-account" class="avatar pressable" aria-label="Account-Menü" aria-haspopup="dialog">
+          <span id="avatar-initial"></span>
+        </button>
+      </header>
+
+      <div class="panes-viewport">
+        <div class="panes" id="panes">
+          <!-- Heute -->
+          <div class="pane" id="pane-today" role="tabpanel" aria-label="Heute">
+            <h1 class="large-title">Heute</h1>
+
+            <div class="slots" id="slots" role="list"></div>
+
+            <div class="hero material">
+              <p class="hero-label" id="status-label">…</p>
+              <p class="hero-timer tabular" id="status-timer">–:––:––</p>
+              <button id="btn-record-open" class="record-big pressable" aria-label="Clip aufnehmen">
+                <span class="record-dot"></span>
+                <svg class="lock" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10V7a5 5 0 0110 0v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><rect x="4.5" y="10" width="15" height="11" rx="3" fill="currentColor"/></svg>
+              </button>
+              <p class="hero-hint" id="record-hint"></p>
+            </div>
+
+            <h2 class="section-title">Heute im Raum</h2>
+            <ul id="members" class="list material" aria-label="Mitglieder"></ul>
+            <p id="no-room" class="empty" hidden>Du bist noch in keinem Raum. Sag dem Admin Bescheid.</p>
+          </div>
+
+          <!-- Filme -->
+          <div class="pane" id="pane-films" role="tabpanel" aria-label="Filme">
+            <h1 class="large-title">Filme</h1>
+            <div id="year-films"></div>
+            <h2 class="section-title">Tagesfilme</h2>
+            <ul id="films" class="list material"></ul>
+            <p id="films-empty" class="empty" hidden>
+              Noch kein Film. Der erste Tagesfilm erscheint nach 23 Uhr – vorher bleibt alles geheim.
+            </p>
           </div>
         </div>
       </div>
-      <p id="cam-error" class="cam-error" hidden></p>
+
+      <nav class="tabbar material" id="tabbar" role="tablist">
+        <span class="tab-pill" id="tab-pill" aria-hidden="true"></span>
+        <button class="tab pressable" data-tab="0" role="tab" aria-selected="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="4.5" fill="currentColor"/></svg>
+          <span>Heute</span>
+        </button>
+        <button class="tab pressable" data-tab="1" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 9.2v5.6l4.6-2.8z" fill="currentColor"/></svg>
+          <span>Filme</span>
+        </button>
+      </nav>
+    </section>
+  </div>
+
+  <!-- Kamera -->
+  <section id="camera" class="camera" hidden aria-label="Kamera">
+    <video id="live" autoplay playsinline muted></video>
+    <video id="playback" playsinline loop hidden></video>
+
+    <div class="cam-top">
+      <button id="btn-cam-close" class="glass-btn pressable" aria-label="Schließen">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      </button>
+      <span id="cam-slot" class="cam-chip"></span>
+      <button id="btn-cam-flip" class="glass-btn pressable" aria-label="Kamera wechseln">
+        <svg viewBox="0 0 24 24"><path d="M4 9a8 8 0 0114-3l2 2M20 15a8 8 0 01-14 3l-2-2M20 4v4h-4M4 20v-4h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+
+    <p id="cam-error" class="cam-error material" hidden></p>
+
+    <div class="cam-bottom" id="cam-controls">
+      <button id="btn-cam-file" class="glass-btn pressable" aria-label="Video aus Datei oder Systemkamera">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="10" r="2" fill="currentColor"/><path d="M4 18l5-5 4 4 3-3 4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="ring-wrap">
+        <svg class="ring" viewBox="0 0 100 100" aria-hidden="true">
+          <circle class="ring-bg" cx="50" cy="50" r="46"></circle>
+          <circle id="ring-progress" class="ring-fg" cx="50" cy="50" r="46"></circle>
+        </svg>
+        <button id="btn-shutter" class="shutter" aria-label="Aufnahme starten"><span id="shutter-count" class="tabular"></span></button>
+      </div>
+      <span class="glass-btn-spacer"></span>
+    </div>
+
+    <div class="cam-preview-bar material" id="preview-bar" hidden>
+      <p class="meta tabular" id="clip-meta"></p>
+      <p class="preview-note">Nach dem Hochladen ist dein Clip für dieses Fenster fest.</p>
+      <div class="row">
+        <button id="btn-retake" class="btn btn-secondary pressable">Nochmal</button>
+        <button id="btn-upload" class="btn btn-yellow pressable">Hochladen</button>
+      </div>
+    </div>
+    <input type="file" id="file-input" accept="video/*" hidden>
+  </section>
+
+  <!-- Sheets -->
+  <div id="sheet-layer">
+    <div class="scrim" id="scrim"></div>
+
+    <!-- Account / Räume -->
+    <section class="sheet" id="sheet-account" hidden role="dialog" aria-modal="true" aria-label="Account">
+      <div class="sheet-handle"><span class="grabber"></span></div>
+      <div class="sheet-body">
+        <div class="profile">
+          <span class="avatar avatar-lg" id="profile-avatar"></span>
+          <div>
+            <p class="profile-name" id="profile-name"></p>
+            <p class="secondary" id="profile-role"></p>
+          </div>
+        </div>
+        <h3 class="sheet-section">Räume</h3>
+        <ul class="list material" id="room-list"></ul>
+        <ul class="list material list-actions">
+          <li><button class="row-btn pressable" id="btn-admin" hidden>
+            <span class="row-icon" style="--c:#0A84FF"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6z" fill="currentColor"/></svg></span>
+            Räume &amp; Accounts<svg class="row-chev" viewBox="0 0 8 14"><path d="M1 1l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></li>
+          <li><button class="row-btn pressable" id="btn-tutorial">
+            <span class="row-icon" style="--c:#FF9F0A"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="currentColor"/><path d="M9.5 9.5a2.5 2.5 0 114 2c-1 .6-1.5 1.1-1.5 2.2M12 17h.01" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"/></svg></span>
+            Tutorial ansehen<svg class="row-chev" viewBox="0 0 8 14"><path d="M1 1l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></li>
+          <li><button class="row-btn row-destructive pressable" id="btn-logout">Abmelden</button></li>
+        </ul>
+      </div>
     </section>
 
-    <!-- Vorschau -->
-    <section id="screen-preview" class="screen">
-      <video id="playback" playsinline loop></video>
-      <div class="preview-bar">
-        <p class="meta" id="clip-meta"></p>
+    <!-- Admin -->
+    <section class="sheet sheet-large" id="sheet-admin" hidden role="dialog" aria-modal="true" aria-label="Räume und Accounts">
+      <div class="sheet-handle">
+        <span class="grabber"></span>
+        <div class="sheet-titlebar">
+          <h2>Räume &amp; Accounts</h2>
+          <button class="text-btn pressable" data-close>Fertig</button>
+        </div>
+      </div>
+      <div class="sheet-body">
+        <h3 class="sheet-section">Räume</h3>
+        <ul class="list material" id="admin-rooms"></ul>
+        <form class="inline-form material" id="form-room">
+          <input id="new-room-name" placeholder="Neuer Raum" maxlength="40" required autocomplete="off">
+          <button class="text-btn pressable" type="submit">Erstellen</button>
+        </form>
+
+        <h3 class="sheet-section">Neuer Account</h3>
+        <form class="material card-form" id="form-account">
+          <input id="new-acc-name" placeholder="Vorname" maxlength="30" required autocomplete="off" autocapitalize="words">
+          <div class="swatches" id="new-acc-colors" role="radiogroup" aria-label="Profilfarbe"></div>
+          <div class="chips" id="new-acc-rooms" aria-label="Räume"></div>
+          <button class="btn btn-primary pressable" type="submit">Account anlegen</button>
+        </form>
+
+        <h3 class="sheet-section">Accounts</h3>
+        <ul class="list material" id="admin-accounts"></ul>
+        <p class="footnote">Tippe auf einen Raum, um ihn zuzuteilen oder zu entziehen. „Neuer Code“ macht den alten Code und alle Anmeldungen sofort ungültig.</p>
+      </div>
+    </section>
+
+    <!-- Zugangs-Code anzeigen -->
+    <section class="sheet" id="sheet-code" hidden role="dialog" aria-modal="true" aria-label="Zugangs-Code">
+      <div class="sheet-handle"><span class="grabber"></span></div>
+      <div class="sheet-body center-text">
+        <p class="secondary" id="code-for"></p>
+        <p class="code-big tabular" id="code-value"></p>
+        <p class="footnote">Wird nur jetzt angezeigt. Teile ihn nur mit dieser Person.</p>
         <div class="row">
-          <button id="btn-retake" class="btn secondary">Nochmal</button>
-          <button id="btn-upload" class="btn primary">Hochladen</button>
+          <button class="btn btn-secondary pressable" id="btn-code-copy">Kopieren</button>
+          <button class="btn btn-yellow pressable" id="btn-code-share">Teilen</button>
         </div>
       </div>
     </section>
-  </main>
 
-  <div id="toast" class="toast" hidden></div>
+    <!-- Film ansehen -->
+    <section class="sheet sheet-large sheet-film" id="sheet-film" hidden role="dialog" aria-modal="true" aria-label="Film">
+      <div class="sheet-handle">
+        <span class="grabber"></span>
+        <div class="sheet-titlebar">
+          <h2 id="film-title"></h2>
+          <button class="text-btn pressable" data-close>Fertig</button>
+        </div>
+      </div>
+      <div class="sheet-body">
+        <video id="film-video" playsinline controls></video>
+      </div>
+    </section>
+  </div>
+
+  <!-- Geführte Tour -->
+  <div id="tour" hidden role="dialog" aria-modal="true" aria-labelledby="tour-title">
+    <div class="tour-hole" id="tour-hole"></div>
+    <div class="tour-bubble material" id="tour-bubble">
+      <p class="tour-title" id="tour-title"></p>
+      <p class="tour-text" id="tour-text"></p>
+      <div class="tour-foot">
+        <span class="tour-count tabular" id="tour-count"></span>
+        <button class="tour-skip pressable" id="tour-skip">Überspringen</button>
+        <button class="tour-next pressable" id="tour-next">Weiter</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast material" role="status" aria-live="polite" hidden></div>
 
   <script type="module" src="app.js"></script>
 </body>

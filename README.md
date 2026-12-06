@@ -1,38 +1,57 @@
 # Clips
 
-Private Web-App für 7 Freunde: dreimal am Tag ein 5-Sekunden-Clip, abends ein Tagesfilm, am Jahresende ein Jahresfilm.
+Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts ein geheimer Tagesfilm im Split-Screen, am Jahresende der Rückblick. Kosten: 0 €.
 
 ## Entscheidungen
 
-- **Zeitfenster (jeden Tag gleich):** 13–16, 16–19, 19–22 Uhr
-- **Erinnerung:** alle gleichzeitig, zufällige Zeit im Fenster (BeReal-Prinzip)
-- **Nachreichen:** bis Fensterende erlaubt
-- **Schnitt:** nach 22 Uhr, sobald der Mac wach ist – geschnitten wird, was da ist
-- **Kosten:** 0 € – Web-App statt App Store
+- **Zeitfenster (jeden Tag gleich):** Mittags 12–15, Nachmittags 16–19, Abends 20–23 Uhr. Das aktive Fenster wird automatisch zugewiesen.
+- **Strenge 1-Clip-Sperre** pro Person, Raum und Fenster, ohne Überschreiben. Abgesichert in der Datenbank (`unique`) und im Speicher (nur Insert-Regel).
+- **Kamera:** außerhalb der Fenster und nach dem Upload gesperrt, mit Live-Countdown. Aufnahme stoppt fest nach 5,0 s (MediaRecorder ohne Timeslice). Fallback: Video aus Datei oder Systemkamera.
+- **Accounts:** keine Registrierung. Nur der Admin legt Accounts an (Name, Profilfarbe, Räume). Jeder bekommt einen persönlichen Code `XX-0000`, gespeichert als bcrypt-Hash. Nach 10 Fehlversuchen wird gesperrt; „Neuer Code“ macht alten Code und alle Sitzungen ungültig.
+- **Technik der Anmeldung:** Jedes Gerät hat eine unsichtbare anonyme Supabase-Sitzung. Rechte gibt es erst, wenn sie per Name + Code mit einem Account verknüpft ist (Tabelle `sessions`). „Allow anonymous sign-ins“ muss deshalb **an** bleiben.
+- **Räume** sind komplett getrennt: Mitglieder sehen nur ihre Räume, Fenster und Filme.
+- **Schnitt auf dem Mac:** nach 23:05 Uhr, sobald der Mac wach ist. Geschnitten wird, was da ist.
+- **Speicher (1-GB-Gratislimit):** Rohclips werden nach dem Schnitt sofort online gelöscht. Tagesfilme bleiben 60 Tage online, das vollständige Archiv liegt auf dem Mac (`~/Movies/Clips-Archiv`).
+- **Jahresfilm:** pro Tag das beste Fenster (70 % Gruppenbeteiligung, 30 % Audio-Energie), höchstens 6 Minuten.
+- **Datenschutz im Repo:** keine echten Namen, Codes oder Schlüssel im öffentlichen Code. Private Dateien enden auf `.local.*` oder heißen `.env` und sind von Git ausgeschlossen.
 
 ## Aufbau
 
-| Teil | Technik |
-|---|---|
-| App | PWA (HTML/JS ohne Build-Schritt) in `web/`, gehostet auf GitHub Pages |
-| Login, Datenbank, Speicher, Erinnerungen | Supabase (kostenloser Plan) |
-| Schnitt + Archiv | Skript auf dem Mac mit ffmpeg, gestartet per launchd |
+| Teil | Technik | Ort |
+|---|---|---|
+| Web-App (PWA) | HTML/CSS/JS ohne Build-Schritt, eigene Feder-Physik (`spring.js`), ziehbare Sheets (`sheet.js`), geführte Tour (`tour.js`) | `web/` → GitHub Pages |
+| Datenbank, Login, Speicher | Supabase Free Tier | `supabase/` |
+| Schnitt + Archiv | Python (nur Bordmittel) + ffmpeg + Swift-Text-Renderer (SF Pro) | `mac/` |
 
-Online bleiben nur Einzelclips des aktuellen Tages und die letzten 30 Tagesfilme. Das vollständige Archiv liegt auf dem Mac.
+## Einrichtung
 
-## Lokal starten
+1. **Datenbank:** `supabase/002_accounts_raeume.sql` und danach `supabase/003_rechte_mac_skript.sql` je einmal im Supabase SQL Editor ausführen. (`schema.sql` ist die alte Version 1 und wird ersetzt.)
+2. **Schlüssel:** `cp mac/.env.example mac/.env` und den Secret Key (`sb_secret_…`) eintragen.
+3. **Start-Accounts:** Namen in `mac/start-accounts.local.txt` eintragen, dann
+   ```bash
+   python3 mac/clips.py seed
+   ```
+   Die Codes stehen danach nur in `mac/zugangscodes.local.txt`.
+4. **ffmpeg:** `brew install ffmpeg` (Swift ist über die Xcode Command Line Tools schon da).
+5. **Autostart:** `python3 mac/clips.py install-autostart`. Läuft alle 30 Minuten, um 23:10 Uhr und nach dem Aufwachen. Log: `~/Library/Logs/clips-schnitt.log`
+
+## Befehle
 
 ```bash
-cd web && python3 -m http.server 5173
+python3 mac/clips.py run                 # Tagesfilme schneiden, archivieren, aufräumen
+python3 mac/clips.py demo --people 7     # Probefilm aus Testclips, ohne Supabase
+python3 mac/clips.py year 2026           # Jahresfilm manuell
+cd web && python3 -m http.server 5173    # App lokal starten
 ```
-
-Dann http://localhost:5173 öffnen. Kamera geht lokal nur über `localhost`; auf dem Handy erst über HTTPS (GitHub Pages).
 
 ## Fahrplan
 
 1. [x] Aufnehmen + Vorschau
-2. [x] Supabase: Gruppe, Login per Einladungscode, Hochladen (getestet: 0,77 MB MP4 aus Safari)
-3. [ ] Mac-Skript: Clips holen, Tagesfilm schneiden, zurück hochladen
-4. [ ] Push-Erinnerungen
-5. [ ] Test mit 2–3 Freunden, dann alle 7
-6. [ ] Jahresfilm
+2. [x] Supabase v1: Gruppe, Einladungscode, Upload
+3. [x] Online über GitHub Pages
+4. [x] v2: Accounts, Räume, Admin-Panel, geführte Tour, Apple-Design
+5. [x] Mac-Skript: Tagesfilm-Schnitt (mit Demo getestet: 1, 2, 3, 7 und 9 Personen)
+6. [ ] SQL v2 ausführen, Start-Accounts anlegen, Ende-zu-Ende-Test
+7. [ ] Autostart einrichten, Test mit der Stammcrew
+8. [ ] Push-Erinnerungen
+9. [ ] Jahresfilm mit echtem Archiv testen

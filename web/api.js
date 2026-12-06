@@ -1,88 +1,81 @@
-// Verbindung zu Supabase: Anmeldung, Gruppe, Hochladen.
+// Verbindung zu Supabase: Sitzung, Login, Räume, Upload, Filme, Admin.
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 import { SUPABASE_URL, SUPABASE_KEY, TIME_ZONE } from './config.js';
 
-export const configured = !SUPABASE_URL.includes('HIER') && !SUPABASE_KEY.includes('HIER');
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+});
 
-const sb = configured
-  ? createClient(SUPABASE_URL, SUPABASE_KEY, {
-      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
-    })
-  : null;
-
-// Aktuelles Datum/Uhrzeit in deutscher Zeit – egal, wo das Handy gerade ist.
+// Deutsche Zeit, egal wo das Handy gerade ist
 export function berlinNow(d = new Date()) {
   const p = Object.fromEntries(
     new Intl.DateTimeFormat('en-CA', {
-      timeZone: TIME_ZONE,
-      year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-    })
-      .formatToParts(d)
-      .map((x) => [x.type, x.value])
+      timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+    }).formatToParts(d).map((x) => [x.type, x.value])
   );
-  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour), minute: Number(p.minute) };
+  const h = Number(p.hour), m = Number(p.minute), s = Number(p.second);
+  return { date: `${p.year}-${p.month}-${p.day}`, h, m, s, sec: h * 3600 + m * 60 + s };
 }
 
-// Jedes Gerät bekommt automatisch ein anonymes Konto. Wer es ist, ergibt sich
-// erst beim Beitreten (Name + PIN).
-export async function ensureSession() {
-  const { data } = await sb.auth.getSession();
-  if (data.session) return data.session.user;
-  const { data: res, error } = await sb.auth.signInAnonymously();
-  if (error) throw error;
-  return res.user;
-}
-
-export async function getMe() {
-  const { data: s } = await sb.auth.getSession();
-  const uid = s.session?.user.id;
-  if (!uid) return null;
-  const { data, error } = await sb
-    .from('members')
-    .select('id, group_id, name')
-    .eq('user_id', uid)
-    .maybeSingle();
-  if (error) throw error;
+async function rpc(fn, args) {
+  const { data, error } = await sb.rpc(fn, args);
+  if (error) throw new Error(error.message);
+  if (data && typeof data === 'object' && data.error) throw new Error(data.error);
   return data;
 }
 
-export async function join(code, name, pin) {
-  const { data, error } = await sb.rpc('join_group', { p_code: code, p_name: name, p_pin: pin });
+// Jedes Gerät hat eine unsichtbare anonyme Sitzung. Zugriff gibt es erst,
+// wenn sie per Name + persönlichem Code mit einem Account verknüpft ist.
+export async function ensureSession() {
+  const { data } = await sb.auth.getSession();
+  if (data.session) return;
+  const { error } = await sb.auth.signInAnonymously();
   if (error) throw error;
-  if (data.error) throw new Error(data.error);
-  return data.member;
 }
 
-// Mitglieder + wer heute in welchem Fenster schon etwas hochgeladen hat
-export async function todayStatus() {
-  const day = berlinNow().date;
-  const [members, clips] = await Promise.all([
-    sb.from('members').select('id, name').order('created_at'),
-    sb.from('clips').select('member_id, slot').eq('day', day),
-  ]);
-  if (members.error) throw members.error;
-  if (clips.error) throw clips.error;
-  const done = new Set(clips.data.map((c) => `${c.member_id}:${c.slot}`));
-  return members.data.map((m) => ({
-    ...m,
-    slots: [1, 2, 3].map((s) => done.has(`${m.id}:${s}`)),
-  }));
-}
+export const me = () => rpc('me');
+export const login = (name, code) => rpc('login', { p_name: name, p_code: code });
+export const logout = () => rpc('logout');
+export const setTutorialSeen = () => rpc('set_tutorial_seen');
+export const roomToday = (roomId) => rpc('room_today', { p_room: roomId });
 
-export async function uploadClip(blob) {
-  const { data: t, error: e1 } = await sb.rpc('clip_target');
-  if (e1) throw e1;
-
+export async function uploadClip(roomId, blob) {
+  const t = await rpc('clip_target', { p_room: roomId });
   const contentType = (blob.type || 'video/mp4').split(';')[0];
   const ext = contentType.includes('webm') ? 'webm' : contentType.includes('quicktime') ? 'mov' : 'mp4';
-  const path = `${t.group_id}/${t.day}/${t.slot}/${t.member_id}.${ext}`;
-
-  const { error: e2 } = await sb.storage.from('clips').upload(path, blob, { upsert: true, contentType });
-  if (e2) throw e2;
-
-  const { error: e3 } = await sb.rpc('register_clip', { p_path: path, p_mime: contentType });
-  if (e3) throw e3;
-
-  return t;
+  const path = `${t.room_id}/${t.day}/${t.slot}/${t.account_id}.${ext}`;
+  const { error } = await sb.storage.from('clips').upload(path, blob, { upsert: false, contentType });
+  if (error) {
+    if (/exists|duplicate|security policy/i.test(error.message)) throw new Error('Du hast in diesem Fenster schon einen Clip.');
+    throw new Error(error.message);
+  }
+  await rpc('register_clip', { p_path: path, p_mime: contentType });
 }
+
+export async function listFilms(roomId) {
+  const [days, years] = await Promise.all([
+    sb.from('daily_films').select('day, storage_path, duration_s, participants')
+      .eq('room_id', roomId).order('day', { ascending: false }).limit(60),
+    sb.from('year_films').select('year, storage_path, duration_s')
+      .eq('room_id', roomId).order('year', { ascending: false }),
+  ]);
+  if (days.error) throw new Error(days.error.message);
+  if (years.error) throw new Error(years.error.message);
+  return { days: days.data, years: years.data };
+}
+
+export async function filmUrl(path) {
+  const { data, error } = await sb.storage.from('films').createSignedUrl(path, 3600);
+  if (error) throw new Error(error.message);
+  return data.signedUrl;
+}
+
+// ---------- Admin ----------
+export const adminOverview = () => rpc('admin_overview');
+export const adminCreateRoom = (name) => rpc('admin_create_room', { p_name: name });
+export const adminCreateAccount = (name, color, roomIds) =>
+  rpc('admin_create_account', { p_name: name, p_color: color, p_room_ids: roomIds });
+export const adminSetAccountRooms = (accountId, roomIds) =>
+  rpc('admin_set_account_rooms', { p_account: accountId, p_room_ids: roomIds });
+export const adminResetCode = (accountId) => rpc('admin_reset_code', { p_account: accountId });

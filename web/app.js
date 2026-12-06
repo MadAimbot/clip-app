@@ -1,17 +1,39 @@
 // Clips – Web-App
-import { CLIP_SECONDS, WINDOWS } from './config.js';
+import { CLIP_SECONDS, WINDOWS, COLORS } from './config.js';
 import * as api from './api.js';
+import { Spring, reducedMotion } from './spring.js';
+import { Sheet, closeAllSheets } from './sheet.js';
+import { startTour } from './tour.js';
 
-// ---------- Hilfen ----------
+// =====================================================================
+// Hilfen
+// =====================================================================
 const $ = (id) => document.getElementById(id);
 
-function show(screen) {
-  document.querySelectorAll('.screen').forEach((s) => s.classList.remove('active'));
-  $(`screen-${screen}`).classList.add('active');
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style') el.style.cssText = v;
+    else if (k === 'html') el.innerHTML = v;          // nur für feste Icons, nie für Nutzerdaten
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else el.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
 }
 
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* privater Modus */ } },
+};
+
 let toastTimer;
-function toast(msg, ms = 3500) {
+function toast(msg, ms = 3200) {
   const t = $('toast');
   t.textContent = msg;
   t.hidden = false;
@@ -21,113 +43,526 @@ function toast(msg, ms = 3500) {
 
 function errMsg(err) {
   const m = err?.message || String(err);
-  if (/fetch|network/i.test(m)) return 'Keine Verbindung. Bitte später nochmal versuchen.';
+  if (/fetch|network|load failed/i.test(m)) return 'Keine Verbindung. Bitte gleich nochmal versuchen.';
   return m;
 }
 
-const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
-const isStandalone =
-  window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+function initial(name) { return (name || '?').trim().charAt(0).toUpperCase(); }
 
-function currentWindow() {
-  const { hour, minute } = api.berlinNow();
-  const h = hour + minute / 60;
-  const idx = WINDOWS.findIndex((w) => h >= w.start && h < w.end);
-  return idx === -1 ? null : { index: idx, ...WINDOWS[idx] };
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const APP_URL = location.origin + location.pathname;
+
+const ICON = {
+  check: '<svg viewBox="0 0 12 10"><path d="M1 5l3.5 3.5L11 1.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  play: '<svg viewBox="0 0 10 12"><path d="M1 1v10l8-5z" fill="currentColor"/></svg>',
+  chev: '<svg class="row-chev" viewBox="0 0 8 14"><path d="M1 1l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  tick: '<svg class="tick" viewBox="0 0 16 12"><path d="M1.5 6.5l4 4 9-9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
+// Sofortiges Feedback beim Drücken (iOS braucht einen touchstart-Listener für :active)
+document.addEventListener('touchstart', () => {}, { passive: true });
+document.addEventListener('pointerdown', (e) => {
+  const p = e.target.closest('.pressable');
+  if (!p || p.disabled) return;
+  p.classList.add('is-pressed');
+  const up = () => {
+    p.classList.remove('is-pressed');
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+  };
+  window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+});
+
+// =====================================================================
+// Zustand
+// =====================================================================
+const state = { me: null, roomId: null, today: null, films: null, tab: 0, lastActive: undefined };
+
+function show(screen) {
+  document.querySelectorAll('#app > .screen').forEach((s) => s.classList.toggle('active', s.id === `screen-${screen}`));
 }
 
-// ---------- Zustand ----------
-let me = null;
-let status = []; // [{id, name, slots:[bool,bool,bool]}]
+const currentRoom = () => state.me?.rooms.find((r) => r.id === state.roomId) || null;
 
-// ---------- Start ----------
-function renderHome() {
-  const w = currentWindow();
-  const btn = $('btn-open-camera');
-  const hint = $('record-hint');
+// =====================================================================
+// Zeitfenster
+// =====================================================================
+function windowState() {
+  const { sec } = api.berlinNow();
+  for (let i = 0; i < WINDOWS.length; i++) {
+    const w = WINDOWS[i];
+    if (sec >= w.start * 3600 && sec < w.end * 3600) return { active: i, endsIn: w.end * 3600 - sec };
+  }
+  const next = WINDOWS.findIndex((w) => w.start * 3600 > sec);
+  if (next >= 0) return { active: -1, next, startsIn: WINDOWS[next].start * 3600 - sec };
+  return { active: -1, next: 0, startsIn: 86400 - sec + WINDOWS[0].start * 3600, tomorrow: true };
+}
 
-  if (w) {
-    $('window-info').textContent = `Fenster ${w.index + 1} von 3 läuft – bis ${w.end}:00 Uhr`;
-    btn.disabled = false;
-    const mine = status.find((m) => m.id === me?.id);
-    hint.textContent = mine?.slots[w.index]
-      ? 'Erledigt ✔ – neu aufnehmen ersetzt deinen Clip'
-      : 'Tippe, um deinen 5-Sekunden-Clip aufzunehmen';
+function fmt(s) {
+  s = Math.max(0, Math.floor(s));
+  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s % 60;
+  return `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+}
+
+const myRow = () => state.today?.members.find((m) => m.id === state.me?.id);
+const myDone = (i) => !!myRow()?.slots[i];
+const canRecord = () => {
+  const ws = windowState();
+  return !!state.roomId && ws.active >= 0 && !!state.today && !myDone(ws.active);
+};
+
+// =====================================================================
+// Kopfzeile
+// =====================================================================
+function renderHeader() {
+  const me = state.me;
+  const room = currentRoom();
+  $('room-name').textContent = room ? room.name : 'Kein Raum';
+  $('room-dot').style.background = me.color;
+  $('avatar-initial').textContent = initial(me.name);
+  $('btn-account').style.background = me.color;
+}
+
+// =====================================================================
+// Tab „Heute“
+// =====================================================================
+function renderSlots() {
+  const ws = windowState();
+  const { sec } = api.berlinNow();
+  $('slots').replaceChildren(...WINDOWS.map((w, i) => {
+    const active = ws.active === i;
+    const past = sec >= w.end * 3600;
+    const el = h('div', { class: `slot${active ? ' active' : ''}${past && !active ? ' past' : ''}`, role: 'listitem' },
+      h('div', { class: 'slot-label' }, w.label),
+      h('div', { class: 'slot-time tabular' }, `${w.start}–${w.end} Uhr`));
+    if (myDone(i)) el.append(h('span', { class: 'check', html: ICON.check, 'aria-label': 'Clip hochgeladen' }));
+    return el;
+  }));
+}
+
+function renderStatus() {
+  const ws = windowState();
+  const can = canRecord();
+  document.querySelector('.hero').classList.toggle('live', can);
+  const btn = $('btn-record-open');
+  btn.classList.toggle('locked', !can);
+  btn.setAttribute('aria-disabled', String(!can));
+
+  const label = $('status-label'), timer = $('status-timer'), hint = $('record-hint');
+  if (!state.roomId) {
+    label.textContent = 'Kein Raum zugeteilt';
+    timer.textContent = '–:––:––';
+    hint.textContent = '';
+  } else if (ws.active >= 0 && !myDone(ws.active)) {
+    const w = WINDOWS[ws.active];
+    label.textContent = `${w.label} läuft – noch`;
+    timer.textContent = fmt(ws.endsIn);
+    hint.textContent = 'Tippe, um deinen 5-Sekunden-Clip aufzunehmen';
+  } else if (ws.active >= 0) {
+    const { sec } = api.berlinNow();
+    const nxt = WINDOWS[ws.active + 1];
+    label.textContent = nxt ? `${nxt.label} beginnt in` : 'Morgen geht’s weiter in';
+    timer.textContent = fmt(nxt ? nxt.start * 3600 - sec : 86400 - sec + WINDOWS[0].start * 3600);
+    hint.textContent = `Dein ${WINDOWS[ws.active].label}-Clip ist drin ✓`;
   } else {
-    const { hour } = api.berlinNow();
-    const next = WINDOWS.find((x) => x.start > hour);
-    $('window-info').textContent = next
-      ? `Nächstes Fenster ab ${next.start}:00 Uhr`
-      : `Für heute ist Schluss – morgen ab ${WINDOWS[0].start}:00 Uhr`;
-    btn.disabled = !!me; // ohne Gruppe (Testmodus) darf man trotzdem aufnehmen
-    hint.textContent = me ? 'Gerade läuft kein Zeitfenster' : 'Testmodus – noch ohne Server';
+    const w = WINDOWS[ws.next];
+    label.textContent = ws.tomorrow ? `Morgen ${w.label} in` : `${w.label} beginnt in`;
+    timer.textContent = fmt(ws.startsIn);
+    hint.textContent = 'Bis dahin ist die Kamera gesperrt';
   }
 
-  const ul = $('members');
-  ul.innerHTML = '';
-  for (const m of status) {
-    const li = document.createElement('li');
-    if (m.id === me?.id) li.classList.add('me');
-    const name = document.createElement('span');
-    name.className = 'name';
-    name.textContent = m.name;
-    const dots = document.createElement('span');
-    dots.className = 'slots';
-    m.slots.forEach((done, i) => {
-      const d = document.createElement('i');
-      if (done) d.classList.add('done');
-      if (w && w.index === i) d.classList.add('now');
-      dots.append(d);
-    });
-    li.append(name, dots);
-    ul.append(li);
+  if (!$('camera').hidden && ws.active >= 0) {
+    $('cam-slot').textContent = `${WINDOWS[ws.active].label} · noch ${fmt(ws.endsIn)}`;
   }
+
+  // Fenstergrenze überschritten → Stand neu laden
+  if (state.lastActive !== undefined && state.lastActive !== ws.active) refreshToday();
+  state.lastActive = ws.active;
 }
 
-async function refreshStatus() {
-  if (!me) return renderHome();
+function renderMembers() {
+  const ws = windowState();
+  const members = state.today?.members || [];
+  $('members').replaceChildren(...members.map((m) => {
+    const isMe = m.id === state.me.id;
+    return h('li', { class: 'member' },
+      h('span', { class: 'member-dot', style: `background:${m.color}` }, initial(m.name)),
+      h('span', { class: 'member-name' }, m.name, isMe ? h('small', {}, 'du') : null),
+      h('span', { class: 'member-slots', 'aria-label': `${m.slots.filter(Boolean).length} von 3 Clips` },
+        ...m.slots.map((done, i) => h('i', { class: `${done ? 'done' : ''}${ws.active === i ? ' now' : ''}` }))));
+  }));
+  $('members').hidden = !members.length;
+  $('no-room').hidden = !!state.roomId;
+}
+
+function renderToday() {
+  renderSlots();
+  renderStatus();
+  renderMembers();
+}
+
+async function refreshToday() {
+  if (!state.roomId) {
+    state.today = null;
+    return renderToday();
+  }
   try {
-    status = await api.todayStatus();
+    state.today = await api.roomToday(state.roomId);
   } catch (e) {
-    console.error(e);
+    toast(errMsg(e));
   }
-  renderHome();
+  renderToday();
 }
 
-// ---------- Beitreten ----------
-function showJoin() {
-  $('install-hint').hidden = !(isIOS && !isStandalone);
-  const code = new URLSearchParams(location.search).get('code');
-  if (code) $('join-code').value = code.toUpperCase();
-  show('join');
+(function tickLoop() {
+  if (state.me && $('screen-main').classList.contains('active')) renderStatus();
+  setTimeout(tickLoop, 1000 - (Date.now() % 1000) + 8);
+})();
+
+// =====================================================================
+// Tab „Filme“
+// =====================================================================
+function dayLabel(day) {
+  return new Date(`${day}T12:00:00`).toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
-$('join-form').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const btn = $('btn-join');
-  btn.disabled = true;
-  btn.textContent = 'Moment …';
+function renderFilms() {
+  const f = state.films || { days: [], years: [] };
+  $('year-films').replaceChildren(...f.years.map((y) =>
+    h('button', { class: 'year-card pressable', onclick: () => openFilm(y.storage_path, `Jahresrückblick ${y.year}`) },
+      h('span', { class: 'film-thumb', html: ICON.play }),
+      h('span', { class: 'film-text' },
+        h('div', { class: 'film-title' }, `Jahresrückblick ${y.year}`),
+        h('div', { class: 'film-sub' }, `${Math.round(y.duration_s / 60) || 1} Min · die besten Momente`)),
+      h('span', { html: ICON.chev }))));
+
+  $('films').replaceChildren(...f.days.map((d) =>
+    h('li', {},
+      h('button', { class: 'film pressable', onclick: () => openFilm(d.storage_path, dayLabel(d.day)) },
+        h('span', { class: 'film-thumb', html: ICON.play }),
+        h('span', { class: 'film-text' },
+          h('div', { class: 'film-title' }, dayLabel(d.day)),
+          h('div', { class: 'film-sub tabular' }, `${Math.round(d.duration_s || 0)} Sek · ${d.participants || 0} dabei`)),
+        h('span', { html: ICON.chev })))));
+  $('films').hidden = !f.days.length;
+  $('films-empty').hidden = f.days.length > 0;
+}
+
+async function refreshFilms() {
+  if (!state.roomId) {
+    state.films = null;
+    return renderFilms();
+  }
   try {
-    me = await api.join($('join-code').value, $('join-name').value, $('join-pin').value);
-    toast(`Willkommen, ${me.name}!`);
-    show('home');
-    await refreshStatus();
-  } catch (err) {
-    toast(errMsg(err), 5000);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Beitreten';
+    state.films = await api.listFilms(state.roomId);
+  } catch (e) {
+    toast(errMsg(e));
+  }
+  renderFilms();
+}
+
+async function openFilm(path, title) {
+  $('film-title').textContent = title;
+  const v = $('film-video');
+  sheets.film.open();
+  try {
+    v.src = await api.filmUrl(path);
+    v.play().catch(() => {});
+  } catch (e) {
+    toast(errMsg(e));
+  }
+}
+
+function stopFilm() {
+  const v = $('film-video');
+  v.pause();
+  v.removeAttribute('src');
+  v.load();
+}
+
+// =====================================================================
+// Tab-Leiste mit gleitender Pill (Feder, unterbrechbar)
+// =====================================================================
+const tabSpring = new Spring({
+  value: 0, damping: 1, response: 0.36, precision: 0.0005,
+  onUpdate: (p) => {
+    $('panes').style.transform = `translate3d(${-p * 50}%, 0, 0)`;
+    $('tab-pill').style.transform = `translate3d(${p * 104}px, 0, 0)`;
+  },
+});
+
+function setTab(i) {
+  if (state.tab === i && tabSpring.target === i) return;
+  state.tab = i;
+  document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(Number(t.dataset.tab) === i)));
+  tabSpring.to(i);
+  if (i === 1) refreshFilms();
+}
+
+document.querySelectorAll('.tab').forEach((t) => {
+  t.addEventListener('pointerdown', () => setTab(Number(t.dataset.tab)));   // reagiert schon beim Drücken
+  t.addEventListener('click', () => setTab(Number(t.dataset.tab)));
+});
+
+// =====================================================================
+// Sheets
+// =====================================================================
+const sheets = {
+  account: new Sheet($('sheet-account')),
+  admin: new Sheet($('sheet-admin')),
+  code: new Sheet($('sheet-code')),
+  film: new Sheet($('sheet-film'), { onClose: stopFilm }),
+};
+const sheetByEl = new Map(Object.values(sheets).map((s) => [s.el, s]));
+document.querySelectorAll('[data-close]').forEach((b) =>
+  b.addEventListener('click', () => sheetByEl.get(b.closest('.sheet'))?.close()));
+
+// ---------- Account / Räume ----------
+function openAccount() {
+  const me = state.me;
+  const av = $('profile-avatar');
+  av.textContent = initial(me.name);
+  av.style.background = me.color;
+  $('profile-name').textContent = me.name;
+  $('profile-role').textContent = me.is_admin ? 'Admin' : 'Mitglied';
+  $('btn-admin').hidden = !me.is_admin;
+
+  $('room-list').replaceChildren(...(me.rooms.length ? me.rooms.map((r) =>
+    h('li', {},
+      h('button', {
+        class: 'room-row pressable', role: 'menuitemradio', 'aria-checked': String(r.id === state.roomId),
+        onclick: () => { switchRoom(r.id); sheets.account.close(); },
+      }, r.name, h('span', { html: ICON.tick })))) :
+    [h('li', { class: 'room-row' }, h('span', { class: 'secondary' }, 'Noch keinem Raum zugeteilt'))]));
+  sheets.account.open();
+}
+
+$('btn-room').addEventListener('click', openAccount);
+$('btn-account').addEventListener('click', openAccount);
+$('btn-tutorial').addEventListener('click', () => { sheets.account.close(); openTutorial(); });
+$('btn-admin').addEventListener('click', () => { sheets.account.close(); openAdmin(); });
+$('btn-logout').addEventListener('click', async () => {
+  try { await api.logout(); } catch { /* egal – lokal trotzdem abmelden */ }
+  sheets.account.close();
+  state.me = null;
+  state.today = null;
+  state.films = null;
+  $('login-code').value = '';
+  showLogin();
+});
+
+function switchRoom(id) {
+  state.roomId = id;
+  store.set('clips.room', id);
+  state.films = null;
+  renderHeader();
+  refreshToday();
+  if (state.tab === 1) refreshFilms();
+}
+
+// ---------- Geführte Tour ----------
+function tourSteps() {
+  const admin = !!state.me?.is_admin;
+  return [
+    { target: '#btn-room', title: 'Dein Raum',
+      text: 'Hier steht, in welchem Raum du gerade bist. Bist du in mehreren Räumen, tippst du hier und wechselst. Jeder Raum hat eigene Clips und Filme.' },
+    { target: '#slots', radius: 18, title: 'Drei Fenster am Tag',
+      text: 'Mittags 12–15, nachmittags 16–19, abends 20–23 Uhr. Das aktuelle Fenster leuchtet gelb, ein Haken heißt: dein Clip ist drin.' },
+    { target: '.hero-timer', title: 'Countdown',
+      text: 'Zeigt, wie lange das Fenster noch offen ist – oder wann das nächste beginnt.' },
+    { target: '#btn-record-open', pad: 10, round: true, title: 'Aufnehmen',
+      text: 'Tippen öffnet die Kamera. Der Auslöser nimmt genau 5 Sekunden auf. Oben rechts drehst du die Kamera, unten links wählst du ein Video aus der Mediathek. Pro Fenster gibt’s einen Clip, danach ist er fest. Das Schloss heißt: gerade gesperrt.' },
+    { target: '#members', radius: 18, title: 'Wer ist dabei?',
+      text: 'Hier siehst du, wer heute schon Clips hochgeladen hat. Die Clips selbst bleiben bis zum Tagesfilm geheim.' },
+    { target: '.tab[data-tab="1"]', title: 'Filme',
+      text: 'Nach 23 Uhr schneidet der Mac den Tagesfilm: alle Clips eines Fensters gleichzeitig im Split-Screen. Am Jahresende kommt hier der Rückblick.' },
+    { target: '#btn-account', title: 'Dein Account',
+      text: admin
+        ? 'Profil, Abmelden und diese Tour. Als Admin findest du hier auch „Räume & Accounts“: Räume anlegen, Leute hinzufügen und Codes erneuern.'
+        : 'Profil, Abmelden und diese Tour findest du hier. Deinen Code behältst du für dich.' },
+    isStandalone
+      ? { title: 'Fertig!', text: 'Das war’s. Viel Spaß beim Filmen!' }
+      : { title: 'Tipp: Home-Bildschirm', text: 'Safari → Teilen → „Zum Home-Bildschirm“. Dann startet Clips wie eine echte App.' },
+  ];
+}
+
+function openTutorial() {
+  const depth = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--depth')) || 0;
+  closeAllSheets();
+  if (state.tab !== 0) {
+    state.tab = 0;
+    tabSpring.set(0);
+    document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === '0')));
+  }
+  $('pane-today').scrollTop = 0;
+  setTimeout(() => startTour(tourSteps(), { onDone: tutorialClosed }), depth > 0 ? 480 : 0);
+}
+function tutorialClosed() {
+  if (state.me && !state.me.tutorial_seen) {
+    state.me.tutorial_seen = true;
+    api.setTutorialSeen().catch(() => {});
+  }
+}
+
+// ---------- Zugangs-Code ----------
+let shownCode = null;
+function showCode(res) {
+  shownCode = res;
+  $('code-for').textContent = `Zugang für ${res.name}`;
+  $('code-value').textContent = res.code;
+  sheets.code.open();
+}
+$('btn-code-copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(shownCode.code);
+    toast('Code kopiert');
+  } catch {
+    toast('Kopieren nicht möglich – bitte abschreiben.');
+  }
+});
+$('btn-code-share').addEventListener('click', async () => {
+  const { name, code } = shownCode;
+  const text = `Hey ${name}! Hier ist dein Zugang zu Clips 🎬\n\nName: ${name}\nCode: ${code}\n\n${APP_URL}\n` +
+               'Öffne den Link in Safari → Teilen → „Zum Home-Bildschirm“ und melde dich dort an.';
+  if (navigator.share) {
+    try { await navigator.share({ text }); } catch { /* abgebrochen */ }
+  } else {
+    try { await navigator.clipboard.writeText(text); toast('Nachricht kopiert – jetzt in WhatsApp einfügen'); } catch { toast('Teilen nicht möglich.'); }
   }
 });
 
-// ---------- Kamera ----------
+// ---------- Admin ----------
+let admin = null;
+let newColor = COLORS[1];
+const newRooms = new Set();
+
+async function openAdmin() {
+  sheets.admin.open();
+  await loadAdmin();
+}
+
+async function loadAdmin() {
+  try {
+    admin = await api.adminOverview();
+  } catch (e) {
+    return toast(errMsg(e));
+  }
+  if (!newRooms.size && state.roomId) newRooms.add(state.roomId);
+  renderAdmin();
+}
+
+function chip(label, pressed, onToggle) {
+  return h('button', { type: 'button', class: 'chip pressable', 'aria-pressed': String(pressed), onclick: onToggle }, label);
+}
+
+function renderAdmin() {
+  $('admin-rooms').replaceChildren(...admin.rooms.map((r) =>
+    h('li', { class: 'room-admin-row' },
+      h('span', {}, r.name),
+      h('span', { class: 'secondary tabular' }, `${r.members} ${r.members === 1 ? 'Mitglied' : 'Mitglieder'}`))));
+
+  $('new-acc-colors').replaceChildren(...COLORS.map((c) =>
+    h('button', {
+      type: 'button', class: 'swatch pressable', role: 'radio', style: `--c:${c}`,
+      'aria-checked': String(c === newColor), 'aria-label': `Farbe ${c}`,
+      onclick: () => { newColor = c; renderAdmin(); },
+    })));
+
+  $('new-acc-rooms').replaceChildren(...admin.rooms.map((r) =>
+    chip(r.name, newRooms.has(r.id), () => {
+      newRooms.has(r.id) ? newRooms.delete(r.id) : newRooms.add(r.id);
+      renderAdmin();
+    })));
+
+  $('admin-accounts').replaceChildren(...admin.accounts.map((a) => {
+    const rooms = new Set(a.room_ids);
+    return h('li', { class: 'acc' },
+      h('div', { class: 'acc-head' },
+        h('span', { class: 'member-dot', style: `background:${a.color}` }, initial(a.name)),
+        h('span', { class: 'member-name' }, a.name),
+        a.is_admin ? h('span', { class: 'badge' }, 'Admin') : null,
+        a.locked ? h('span', { class: 'badge warn' }, 'Gesperrt') : null,
+        h('button', { type: 'button', class: 'small-btn pressable', onclick: () => resetCode(a) }, 'Neuer Code')),
+      h('div', { class: 'chips' }, ...admin.rooms.map((r) =>
+        chip(r.name, rooms.has(r.id), (e) => toggleAccountRoom(a, r.id, e.currentTarget)))));
+  }));
+}
+
+async function toggleAccountRoom(acc, roomId, btn) {
+  const set = new Set(acc.room_ids);
+  set.has(roomId) ? set.delete(roomId) : set.add(roomId);
+  btn.setAttribute('aria-pressed', String(set.has(roomId)));   // sofort zeigen
+  try {
+    await api.adminSetAccountRooms(acc.id, [...set]);
+    acc.room_ids = [...set];
+    if (acc.id === state.me.id) await reloadMe(true);
+    await loadAdmin();
+  } catch (e) {
+    btn.setAttribute('aria-pressed', String(!set.has(roomId)));
+    toast(errMsg(e));
+  }
+}
+
+async function resetCode(acc) {
+  const ok = confirm(`Neuen Code für ${acc.name} erstellen?\n\nDer alte Code und alle Anmeldungen von ${acc.name} werden sofort ungültig.`);
+  if (!ok) return;
+  try {
+    showCode(await api.adminResetCode(acc.id));
+    loadAdmin();
+  } catch (e) {
+    toast(errMsg(e));
+  }
+}
+
+$('form-room').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = $('new-room-name');
+  const name = input.value.trim();
+  if (!name) return;
+  try {
+    const id = await api.adminCreateRoom(name);
+    input.value = '';
+    newRooms.add(id);
+    await reloadMe(true);
+    await loadAdmin();
+    toast(`Raum „${name}“ erstellt`);
+  } catch (err) {
+    toast(errMsg(err));
+  }
+});
+
+$('form-account').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const input = $('new-acc-name');
+  const name = input.value.trim();
+  if (!name) return;
+  if (!newRooms.size && !confirm(`${name} ist in keinem Raum. Trotzdem anlegen?`)) return;
+  try {
+    const res = await api.adminCreateAccount(name, newColor, [...newRooms]);
+    input.value = '';
+    await loadAdmin();
+    showCode(res);
+  } catch (err) {
+    toast(errMsg(err));
+  }
+});
+
+// =====================================================================
+// Kamera
+// =====================================================================
 let stream = null;
-let facing = 'user'; // 'user' = Selfie, 'environment' = Rückkamera
+let facing = 'user';
 let recorder = null;
+let recState = 'idle';     // idle | recording | review | uploading
 let clipBlob = null;
 let clipUrl = null;
+let clipSource = 'camera';
+let rafId = 0;
+let stopTimer = 0;
 
-// iPhone (Safari) nimmt nur MP4 auf, Android/Chrome meist beides.
 function pickMimeType() {
   const candidates = [
     'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
@@ -139,18 +574,47 @@ function pickMimeType() {
   return candidates.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || '';
 }
 
+function setRing(fraction) {
+  $('ring-progress').style.strokeDashoffset = String(289.03 * (1 - fraction));
+}
+
+function camMode(mode) {   // live | review
+  const review = mode === 'review';
+  $('live').hidden = review;
+  $('playback').hidden = !review;
+  $('cam-controls').hidden = review;
+  $('preview-bar').hidden = !review;
+  $('btn-cam-flip').hidden = review;
+}
+
+function showCamError(text) {
+  const e = $('cam-error');
+  e.textContent = text;
+  e.hidden = false;
+}
+
 async function openCamera() {
-  show('camera');
-  $('cam-error').hidden = true;
+  if (!canRecord()) {
+    toast($('record-hint').textContent || 'Gerade ist kein Fenster offen.');
+    return;
+  }
+  recState = 'idle';
+  $('camera').hidden = false;
+  camMode('live');
+  resetShutter();
+  renderStatus();
+  await startStream();
+}
+
+async function startStream() {
   stopStream();
+  $('cam-error').hidden = true;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    return showCamError('Die Live-Kamera wird hier nicht unterstützt. Nimm deinen Clip über den Knopf unten links auf.');
+  }
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: facing,
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 30, max: 30 },
-      },
+      video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 } },
       audio: true,
     });
     const live = $('live');
@@ -158,13 +622,9 @@ async function openCamera() {
     live.classList.toggle('mirrored', facing === 'user');
     await live.play().catch(() => {});
   } catch (err) {
-    console.error(err);
-    const e = $('cam-error');
-    e.hidden = false;
-    e.textContent =
-      err.name === 'NotAllowedError'
-        ? 'Kein Zugriff auf Kamera/Mikrofon. Bitte in den Einstellungen erlauben.'
-        : `Kamera konnte nicht gestartet werden (${err.name}).`;
+    showCamError(err.name === 'NotAllowedError'
+      ? 'Kein Zugriff auf Kamera oder Mikrofon. Erlaube ihn in den Einstellungen – oder nimm den Clip über den Knopf unten links auf.'
+      : `Die Kamera konnte nicht starten (${err.name}). Nutze den Knopf unten links.`);
   }
 }
 
@@ -174,159 +634,244 @@ function stopStream() {
 }
 
 function closeCamera() {
-  if (recorder && recorder.state === 'recording') recorder.stop();
+  if (recState === 'recording' || recState === 'uploading') return;   // kein Abbruch mitten drin
   stopStream();
-  show('home');
+  const pb = $('playback');
+  pb.pause();
+  pb.removeAttribute('src');
+  if (clipUrl) URL.revokeObjectURL(clipUrl);
+  clipUrl = null;
+  clipBlob = null;
+  recState = 'idle';
+  $('camera').hidden = true;
 }
 
-function setProgress(fraction) {
-  $('ring-progress').style.strokeDashoffset = String(283 * (1 - fraction));
+function resetShutter() {
+  cancelAnimationFrame(rafId);
+  clearTimeout(stopTimer);
+  $('btn-shutter').classList.remove('recording');
+  $('shutter-count').textContent = '';
+  $('btn-cam-close').disabled = false;
+  $('btn-cam-flip').disabled = false;
+  $('btn-cam-file').disabled = false;
+  setRing(0);
 }
 
 function startRecording() {
-  if (!stream || (recorder && recorder.state === 'recording')) return;
-
+  if (recState !== 'idle' || !stream) return;   // Doppeltipp wird ignoriert
+  if (!canRecord()) {
+    toast('Das Fenster ist gerade zu Ende gegangen.');
+    return closeCamera();
+  }
   const mimeType = pickMimeType();
   const chunks = [];
   try {
     recorder = new MediaRecorder(stream, {
       ...(mimeType && { mimeType }),
-      videoBitsPerSecond: 1_200_000, // ~1 MB pro 5-Sekunden-Clip
+      videoBitsPerSecond: 1_200_000,
       audioBitsPerSecond: 64_000,
     });
-  } catch (err) {
-    console.error(err);
-    toast('Aufnahme wird auf diesem Gerät nicht unterstützt.');
-    return;
+  } catch {
+    return toast('Aufnahme wird auf diesem Gerät nicht unterstützt – nutze den Knopf unten links.');
   }
 
-  recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+  recState = 'recording';
+  $('btn-shutter').classList.add('recording');
+  $('btn-cam-close').disabled = true;
+  $('btn-cam-flip').disabled = true;
+  $('btn-cam-file').disabled = true;
+
+  let started = false;
+  const begin = () => {
+    if (started) return;
+    started = true;
+    const t0 = performance.now();
+    // Fester Stopp nach exakt 5,0 s – unabhängig von Bildwiederholrate und Tippen
+    stopTimer = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, CLIP_SECONDS * 1000);
+    const tick = () => {
+      const el = (performance.now() - t0) / 1000;
+      setRing(Math.min(el / CLIP_SECONDS, 1));
+      $('shutter-count').textContent = String(Math.max(Math.ceil(CLIP_SECONDS - el), 0));
+      if (el < CLIP_SECONDS) rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+  };
+
+  recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  recorder.onstart = begin;
   recorder.onstop = () => {
+    resetShutter();
     clipBlob = new Blob(chunks, { type: recorder.mimeType || mimeType || 'video/mp4' });
+    clipSource = 'camera';
     showPreview();
   };
-
-  $('btn-record').classList.add('recording');
-  $('btn-flip').disabled = true;
-  $('btn-close-camera').disabled = true;
-
-  recorder.start(250);
-  const t0 = performance.now();
-
-  const tick = () => {
-    const elapsed = (performance.now() - t0) / 1000;
-    setProgress(Math.min(elapsed / CLIP_SECONDS, 1));
-    $('countdown').textContent = String(Math.max(Math.ceil(CLIP_SECONDS - elapsed), 0));
-    if (elapsed >= CLIP_SECONDS) {
-      if (recorder.state === 'recording') recorder.stop();
-      return;
-    }
-    requestAnimationFrame(tick);
+  recorder.onerror = () => {
+    resetShutter();
+    recState = 'idle';
+    toast('Aufnahme fehlgeschlagen. Bitte nochmal.');
   };
-  requestAnimationFrame(tick);
+  // Ohne Timeslice: Safari liefert die Daten erst beim Stopp – das vermeidet den bekannten Chunk-Bug
+  recorder.start();
+  setTimeout(begin, 400);   // falls onstart ausbleibt
 }
 
-function resetRecordUi() {
-  $('btn-record').classList.remove('recording');
-  $('countdown').textContent = '';
-  $('btn-flip').disabled = false;
-  $('btn-close-camera').disabled = false;
-  setProgress(0);
-}
-
-// ---------- Vorschau ----------
 function showPreview() {
-  resetRecordUi();
+  recState = 'review';
   stopStream();
   if (clipUrl) URL.revokeObjectURL(clipUrl);
   clipUrl = URL.createObjectURL(clipBlob);
-
   const v = $('playback');
   v.src = clipUrl;
-  v.classList.toggle('mirrored', facing === 'user');
+  v.classList.toggle('mirrored', clipSource === 'camera' && facing === 'user');
   v.muted = false;
-  v.play().catch(() => {
-    v.muted = true; // iOS spielt ohne Tippen manchmal nur stumm ab
-    v.play().catch(() => {});
-  });
-
+  v.play().catch(() => { v.muted = true; v.play().catch(() => {}); });
   const mb = (clipBlob.size / 1024 / 1024).toFixed(2);
-  const fmt = clipBlob.type.split(';')[0].replace('video/', '').toUpperCase();
-  $('clip-meta').textContent = `${CLIP_SECONDS} Sek. · ${mb} MB · ${fmt}`;
+  const fmtName = (clipBlob.type || 'video').split(';')[0].replace('video/', '').toUpperCase();
+  $('clip-meta').textContent = `${CLIP_SECONDS} Sek · ${mb} MB · ${fmtName}`;
   $('btn-upload').disabled = false;
   $('btn-upload').textContent = 'Hochladen';
-  show('preview');
-}
-
-function retake() {
-  $('playback').pause();
-  openCamera();
+  camMode('review');
 }
 
 async function upload() {
-  if (!me) {
-    toast('Testmodus: Supabase ist noch nicht eingerichtet.');
-    return;
-  }
+  if (recState !== 'review' || !clipBlob) return;
+  recState = 'uploading';
   const btn = $('btn-upload');
   btn.disabled = true;
+  $('btn-retake').disabled = true;
   btn.textContent = 'Lädt hoch …';
   try {
-    await api.uploadClip(clipBlob);
-    $('playback').pause();
-    toast('Hochgeladen ✔');
-    show('home');
-    await refreshStatus();
-  } catch (err) {
-    console.error(err);
-    toast(errMsg(err), 5000);
-    btn.disabled = false;
-    btn.textContent = 'Nochmal versuchen';
+    await api.uploadClip(state.roomId, clipBlob);
+    recState = 'review';
+    closeCamera();
+    toast('Hochgeladen ✓');
+    await refreshToday();
+  } catch (e) {
+    recState = 'review';
+    const msg = errMsg(e);
+    toast(msg, 5000);
+    if (/schon|vorbei/.test(msg)) {
+      closeCamera();
+      refreshToday();
+    } else {
+      btn.disabled = false;
+      btn.textContent = 'Nochmal versuchen';
+    }
+  } finally {
+    $('btn-retake').disabled = false;
   }
 }
 
-// ---------- Ereignisse ----------
-$('btn-open-camera').addEventListener('click', openCamera);
-$('btn-close-camera').addEventListener('click', closeCamera);
-$('btn-flip').addEventListener('click', () => {
+$('btn-record-open').addEventListener('click', openCamera);
+$('btn-cam-close').addEventListener('click', closeCamera);
+$('btn-cam-flip').addEventListener('click', () => {
+  if (recState !== 'idle') return;
   facing = facing === 'user' ? 'environment' : 'user';
-  openCamera();
+  startStream();
 });
-$('btn-record').addEventListener('click', startRecording);
-$('btn-retake').addEventListener('click', retake);
+$('btn-shutter').addEventListener('pointerdown', (e) => { e.preventDefault(); startRecording(); });
+$('btn-shutter').addEventListener('click', (e) => { if (e.detail === 0) startRecording(); });   // Tastatur
+$('btn-retake').addEventListener('click', () => {
+  if (recState === 'uploading') return;
+  $('playback').pause();
+  recState = 'idle';
+  camMode('live');
+  startStream();
+});
 $('btn-upload').addEventListener('click', upload);
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && $('screen-home').classList.contains('active')) {
-    refreshStatus();
-  }
+// Fallback: Video aus Datei / Systemkamera
+$('btn-cam-file').addEventListener('click', () => { if (recState === 'idle') $('file-input').click(); });
+$('file-input').addEventListener('change', (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  if (!file.type.startsWith('video/')) return toast('Bitte ein Video auswählen.');
+  if (file.size > 50 * 1024 * 1024) return toast('Das Video ist zu groß (max. 50 MB).');
+  const probe = document.createElement('video');
+  probe.preload = 'metadata';
+  probe.onloadedmetadata = () => {
+    if (probe.duration > CLIP_SECONDS + 1.5 && Number.isFinite(probe.duration)) {
+      toast('Länger als 5 Sekunden – im Film laufen nur die ersten 5.', 4500);
+    }
+    URL.revokeObjectURL(probe.src);
+  };
+  probe.src = URL.createObjectURL(file);
+  clipBlob = file;
+  clipSource = 'file';
+  showPreview();
 });
-setInterval(() => $('screen-home').classList.contains('active') && renderHome(), 60_000);
 
-// ---------- Hochfahren ----------
-async function boot() {
-  if (!api.configured) {
-    show('home');
-    renderHome();
-    return;
-  }
-  try {
-    await api.ensureSession();
-    me = await api.getMe();
-  } catch (err) {
-    console.error(err);
-    show('home');
-    renderHome();
-    toast(errMsg(err), 6000);
-    return;
-  }
-  if (!me) return showJoin();
-  show('home');
-  await refreshStatus();
+// =====================================================================
+// Login & Start
+// =====================================================================
+function showLogin() {
+  $('install-hint').hidden = !(isIOS && !isStandalone);
+  show('login');
 }
 
-boot();
+$('login-code').addEventListener('input', (e) => {
+  const raw = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  e.target.value = raw.length > 2 ? `${raw.slice(0, 2)}-${raw.slice(2)}` : raw;
+});
+
+$('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = $('login-name').value.trim();
+  const code = $('login-code').value.trim();
+  if (!name || !code) return toast('Bitte Vorname und Code eingeben.');
+  const btn = $('btn-login');
+  btn.disabled = true;
+  btn.textContent = 'Anmelden …';
+  try {
+    await api.login(name, code);
+    $('login-code').value = '';
+    await enterApp();
+  } catch (err) {
+    toast(errMsg(err), 4500);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Anmelden';
+  }
+});
+
+async function reloadMe(keepRoom = false) {
+  state.me = await api.me();
+  if (!state.me) return;
+  const ids = state.me.rooms.map((r) => r.id);
+  const wanted = keepRoom ? state.roomId : store.get('clips.room');
+  state.roomId = ids.includes(wanted) ? wanted : (ids[0] || null);
+  renderHeader();
+}
+
+async function enterApp() {
+  await reloadMe();
+  if (!state.me) return showLogin();
+  show('main');
+  tabSpring.set(0);
+  state.tab = 0;
+  document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === '0')));
+  await refreshToday();
+  if (!state.me.tutorial_seen) setTimeout(openTutorial, 450);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !state.me) return;
+  refreshToday();
+  if (state.tab === 1) refreshFilms();
+});
+
+(async function boot() {
+  try {
+    await api.ensureSession();
+    await enterApp();
+  } catch (e) {
+    console.error(e);
+    showLogin();
+    toast(errMsg(e), 5000);
+  }
+})();
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW:', e));
+  navigator.serviceWorker.register('sw.js').catch(() => {});
 }

@@ -1,8 +1,9 @@
 // Service Worker – macht die Web-App installierbar.
 // Später kommen hier die Push-Nachrichten (Erinnerungen) rein.
 
-const CACHE = 'clips-v3';
-const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'api.js', 'config.js', 'manifest.webmanifest', 'icon.svg', 'apple-touch-icon.png'];
+const CACHE = 'clips-v5';
+const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'api.js', 'config.js', 'spring.js', 'sheet.js', 'tour.js',
+  'manifest.webmanifest', 'icon.svg', 'apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)));
