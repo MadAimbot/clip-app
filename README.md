@@ -10,8 +10,8 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
 - **Accounts:** keine Registrierung. Nur der Admin legt Accounts an (Name, Profilfarbe, Räume). Jeder bekommt einen persönlichen Code `XX-0000`, gespeichert als bcrypt-Hash. Nach 10 Fehlversuchen wird gesperrt; „Neuer Code“ macht alten Code und alle Sitzungen ungültig.
 - **Technik der Anmeldung:** Jedes Gerät hat eine unsichtbare anonyme Supabase-Sitzung. Rechte gibt es erst, wenn sie per Name + Code mit einem Account verknüpft ist (Tabelle `sessions`). „Allow anonymous sign-ins“ muss deshalb **an** bleiben.
 - **Räume** sind komplett getrennt: Mitglieder sehen nur ihre Räume, Fenster und Filme.
-- **Schnitt auf dem Mac:** nach 23:05 Uhr, sobald der Mac wach ist. Geschnitten wird, was da ist.
-- **Speicher (1-GB-Gratislimit):** Rohclips werden nach dem Schnitt sofort online gelöscht. Tagesfilme bleiben 60 Tage online, das vollständige Archiv liegt auf dem Mac (`~/Movies/Clips-Archiv`).
+- **Schnitt auf GitHub:** Jeden Abend gegen 23:15 Uhr schneidet ein Mac-Server von GitHub Actions die Tagesfilme (kostenlos für öffentliche Repos). Der eigene Mac muss dafür nicht wach sein. Er holt später nur das Archiv ab und schneidet selbst nur als Ersatz, falls GitHub 3 Stunden nach Tagesschluss noch nicht geschnitten hat. GitHub-Logs sind öffentlich, deshalb gibt das Skript dort keine Namen aus.
+- **Speicher (1-GB-Gratislimit):** Rohclips werden online gelöscht, sobald der Mac sie archiviert hat. Tagesfilme bleiben 60 Tage online, das vollständige Archiv liegt auf dem Mac (`~/Movies/Clips-Archiv`).
 - **Jahresfilm:** pro Tag das beste Fenster (70 % Gruppenbeteiligung, 30 % Audio-Energie), höchstens 6 Minuten.
 - **Datenschutz im Repo:** keine echten Namen, Codes oder Schlüssel im öffentlichen Code. Private Dateien enden auf `.local.*` oder heißen `.env` und sind von Git ausgeschlossen.
 
@@ -21,11 +21,12 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
 |---|---|---|
 | Web-App (PWA) | HTML/CSS/JS ohne Build-Schritt, eigene Feder-Physik (`spring.js`), ziehbare Sheets (`sheet.js`), geführte Tour (`tour.js`) | `web/` → GitHub Pages |
 | Datenbank, Login, Speicher | Supabase Free Tier | `supabase/` |
-| Schnitt + Archiv | Python (nur Bordmittel) + ffmpeg + Swift-Text-Renderer (SF Pro) | `mac/` |
+| Schnitt | dasselbe Skript auf GitHub Actions (`macos-latest`) | `.github/workflows/schnitt.yml` |
+| Archiv, Jahresfilm, Ersatz-Schnitt | Python (nur Bordmittel) + ffmpeg + Swift-Text-Renderer (SF Pro) | `mac/` |
 
 ## Einrichtung
 
-1. **Datenbank:** `supabase/002_accounts_raeume.sql` und danach `supabase/003_rechte_mac_skript.sql` je einmal im Supabase SQL Editor ausführen. (`schema.sql` ist die alte Version 1 und wird ersetzt.)
+1. **Datenbank:** `supabase/002_accounts_raeume.sql` bis `supabase/005_schnitt_github.sql` der Reihe nach je einmal im Supabase SQL Editor ausführen. (`schema.sql` ist die alte Version 1 und wird ersetzt.)
 2. **Schlüssel:** `cp mac/.env.example mac/.env` und den Secret Key (`sb_secret_…`) eintragen.
 3. **Start-Accounts:** Namen in `mac/start-accounts.local.txt` eintragen, dann
    ```bash
@@ -33,12 +34,14 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
    ```
    Die Codes stehen danach nur in `mac/zugangscodes.local.txt`.
 4. **ffmpeg:** `brew install ffmpeg` (Swift ist über die Xcode Command Line Tools schon da).
-5. **Autostart:** `python3 mac/clips.py install-autostart`. Läuft alle 30 Minuten, um 23:10 Uhr und nach dem Aufwachen. Log: `~/Library/Logs/clips-schnitt.log`
+5. **GitHub-Schnitt:** Secret `SUPABASE_SECRET_KEY` im Repo hinterlegen (Settings → Secrets and variables → Actions).
+6. **Autostart (Archiv):** `python3 mac/clips.py install-autostart`. Läuft alle 30 Minuten, um 23:10 Uhr und nach dem Aufwachen. Log: `~/Library/Logs/clips-schnitt.log`
 
 ## Befehle
 
 ```bash
-python3 mac/clips.py run                 # Tagesfilme schneiden, archivieren, aufräumen
+python3 mac/clips.py run                 # Mac: Ersatz-Schnitt, Archiv, Jahresfilm, aufräumen
+python3 mac/clips.py cut                 # nur schneiden (so läuft es auf GitHub)
 python3 mac/clips.py demo --people 7     # Probefilm aus Testclips, ohne Supabase
 python3 mac/clips.py year 2026           # Jahresfilm manuell
 cd web && python3 -m http.server 5173    # App lokal starten

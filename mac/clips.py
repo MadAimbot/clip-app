@@ -357,7 +357,7 @@ def build_day_film(room_name, day, members_count, clips_by_slot, out: Path, work
         parts.append(part)
         chapters.append({"slot": s, "participants": len(cs),
                          "energy_db": max(c["db"] for c in cs),
-                         "clips": [{"file": str(c["path"]), "name": c["name"], "color": c["color"], "db": c["db"]}
+                         "clips": [{"file": str(c["path"]), "id": c.get("id"), "name": c["name"], "color": c["color"], "db": c["db"]}
                                    for c in cs]})
     concat(parts, out, workdir)
     return INTRO_S + CLIP_S * len(slots), chapters
@@ -379,70 +379,143 @@ def day_is_closed(day: dt.date, now=None):
     return day < now.date() or (day == now.date() and now.time() >= PROCESS_AFTER)
 
 
-def process_pending(sb, env):
-    root = archive_root(env)
-    pending = sb.select("clips", "archived_at=is.null&select=room_id,day")
-    pairs = sorted({(p["room_id"], p["day"]) for p in pending}, key=lambda x: x[1])
-    if not pairs:
-        log("Keine neuen Clips.")
-    for room_id, day_s in pairs:
-        day = dt.date.fromisoformat(day_s)
-        if not day_is_closed(day):
-            log(f"{day_s}: Tag läuft noch – später.")
-            continue
+CI = os.environ.get("GITHUB_ACTIONS") == "true"   # läuft auf GitHub → Logs sind öffentlich
+CUT_FALLBACK_H = 3      # so lange nach Tagesschluss wartet der Mac auf GitHub, bevor er selbst schneidet
+
+
+def label(room):
+    """Raumname im Log – auf GitHub nur eine neutrale Kennung (öffentliche Logs)."""
+    return f"Raum {room['id'][:4]}" if CI else room["name"]
+
+
+def fail(what, e):
+    log(f"FEHLER {what}: {type(e).__name__}" if CI else f"FEHLER {what}: {e}")
+
+
+def hours_since_close(day: dt.date, now=None):
+    now = now or berlin_now()
+    return (now - dt.datetime.combine(day, PROCESS_AFTER, TZ)).total_seconds() / 3600
+
+
+def clip_base(r):
+    return f"fenster{r['slot']}_{safe_name(r['account']['name'])}"
+
+
+def find_local(day_dir: Path, base: str):
+    return next(iter(sorted(day_dir.glob(base + ".*"))), None)
+
+
+def day_dir_for(root: Path, room_name: str, day: dt.date) -> Path:
+    return root / safe_name(room_name) / str(day.year) / day.strftime("%m-%d")
+
+
+# ---------- Schneiden (GitHub jeden Abend, Mac nur als Ersatz) ----------
+def cuttable_days(sb, wait_h=0.0):
+    rows = sb.select("clips", "cut_at=is.null&select=room_id,day")
+    pairs = sorted({(r["room_id"], r["day"]) for r in rows}, key=lambda x: x[1])
+    now = berlin_now()
+    return [(rid, d) for rid, d in pairs if hours_since_close(dt.date.fromisoformat(d), now) >= wait_h]
+
+
+def cut_pending(sb, root=None, wait_h=0.0):
+    todo = cuttable_days(sb, wait_h)
+    if not todo:
+        log("Nichts zu schneiden.")
+    for room_id, day_s in todo:
         try:
-            process_day(sb, root, room_id, day)
+            cut_day(sb, room_id, dt.date.fromisoformat(day_s), root)
         except Exception as e:  # ein kaputter Tag soll die anderen nicht blockieren
-            log(f"FEHLER {room_id} {day_s}: {e}")
+            fail(f"Schnitt {day_s}", e)
 
 
-def process_day(sb, root: Path, room_id, day: dt.date):
+def cut_day(sb, room_id, day: dt.date, root=None):
     room = sb.select("rooms", f"id=eq.{room_id}&select=id,name")[0]
     members_count = len(sb.select("room_members", f"room_id=eq.{room_id}&select=account_id"))
     rows = sb.select("clips", f"room_id=eq.{room_id}&day=eq.{day}"
-                              f"&select=id,slot,storage_path,mime,archived_at,account:accounts(name,color)")
-    day_dir = root / safe_name(room["name"]) / str(day.year) / day.strftime("%m-%d")
-    day_dir.mkdir(parents=True, exist_ok=True)
-    log(f"{room['name']} {day}: {len(rows)} Clips")
+                              f"&select=id,slot,storage_path,cut_at,archived_at,account:accounts(name,color)")
+    with tempfile.TemporaryDirectory(prefix="clips_cut_") as tmp:
+        tmp = Path(tmp)
+        by_slot, used, skipped = {}, [], 0
+        for r in rows:
+            if r["archived_at"]:      # Rohclip liegt nur noch im Mac-Archiv
+                local = find_local(day_dir_for(root, room["name"], day), clip_base(r)) if root else None
+                if not local:
+                    skipped += 1
+                    continue
+            else:
+                local = tmp / f"{r['id']}{Path(r['storage_path']).suffix or '.mp4'}"
+                sb.download("clips", r["storage_path"], local)
+                local = compress_if_large(local)
+            db = mean_volume_db(local)
+            by_slot.setdefault(r["slot"], []).append({"path": local, "name": r["account"]["name"],
+                                                      "color": r["account"]["color"], "db": db, "id": r["id"]})
+            used.append((r, db))
+        if not by_slot:
+            return
+        out = tmp / "tagesfilm.mp4"
+        duration, chapters = build_day_film(room["name"], day, members_count, by_slot, out, tmp)
+        film_path = f"{room_id}/{day}.mp4"
+        sb.upload("films", film_path, out)
 
-    by_slot, fresh = {}, []
-    for r in rows:
-        name, color = r["account"]["name"], r["account"]["color"]
-        ext = Path(r["storage_path"]).suffix or ".mp4"
-        local = day_dir / f"fenster{r['slot']}_{safe_name(name)}{ext}"
-        if not local.exists():
-            if r["archived_at"]:
-                log(f"  ⚠ {local.name} fehlt lokal – übersprungen")
-                continue
-            sb.download("clips", r["storage_path"], local)
-            local = compress_if_large(local)
-        db = mean_volume_db(local)
-        by_slot.setdefault(r["slot"], []).append({"path": local, "name": name, "color": color, "db": db})
-        if not r["archived_at"]:
-            fresh.append((r, db))
-
-    if not by_slot:
-        return
-    with tempfile.TemporaryDirectory(prefix="clips_") as tmp:
-        out = day_dir / "tagesfilm.mp4"
-        duration, chapters = build_day_film(room["name"], day, members_count, by_slot, out, Path(tmp))
-
-    (day_dir / "meta.json").write_text(json.dumps({
-        "room_id": room_id, "room": room["name"], "day": str(day),
-        "members_count": members_count, "chapters": chapters,
-    }, ensure_ascii=False, indent=2))
-
-    film_path = f"{room_id}/{day}.mp4"
-    sb.upload("films", film_path, out)
+    meta = {"members_count": members_count,
+            "chapters": [{**ch, "clips": [{k: v for k, v in c.items() if k != "file"} for c in ch["clips"]]}
+                         for ch in chapters]}
     sb.upsert("daily_films", {"room_id": room_id, "day": str(day), "storage_path": film_path,
-                              "duration_s": duration,
+                              "duration_s": duration, "meta": meta, "archived_at": None,
                               "participants": len({c["name"] for cs in by_slot.values() for c in cs})},
               "room_id,day")
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
-    for r, db in fresh:
-        sb.patch("clips", f"id=eq.{r['id']}", {"archived_at": now_iso, "audio_rms": db})
-    sb.remove("clips", [r["storage_path"] for r, _ in fresh])
-    log(f"  ✔ Tagesfilm hochgeladen ({duration:.0f} s), {len(fresh)} Rohclips online gelöscht")
+    for r, db in used:
+        if not r["cut_at"]:
+            sb.patch("clips", f"id=eq.{r['id']}", {"cut_at": now_iso, "audio_rms": db})
+    note = f", {skipped} fehlten" if skipped else ""
+    log(f"{label(room)} {day}: Tagesfilm hochgeladen ({duration:.0f} s, {len(used)} Clips{note})")
+
+
+# ---------- Archivieren (nur Mac, wann immer er wach ist) ----------
+def archive_pending(sb, root: Path):
+    films = sb.select("daily_films", "archived_at=is.null&select=room_id,day,storage_path,meta,room:rooms(name)")
+    for f in sorted(films, key=lambda f: f["day"]):
+        try:
+            archive_day(sb, root, f)
+        except Exception as e:
+            fail(f"Archiv {f['day']}", e)
+
+
+def archive_day(sb, root: Path, f):
+    room = {"id": f["room_id"], "name": f["room"]["name"]}
+    day = dt.date.fromisoformat(f["day"])
+    day_dir = day_dir_for(root, room["name"], day)
+    day_dir.mkdir(parents=True, exist_ok=True)
+    rows = sb.select("clips", f"room_id=eq.{room['id']}&day=eq.{day}&cut_at=not.is.null"
+                              f"&select=id,slot,storage_path,archived_at,account:accounts(name,color)")
+    files, fresh = {}, []
+    for r in rows:
+        local = find_local(day_dir, clip_base(r))
+        if not local and not r["archived_at"]:
+            local = day_dir / (clip_base(r) + (Path(r["storage_path"]).suffix or ".mp4"))
+            sb.download("clips", r["storage_path"], local)
+            local = compress_if_large(local)
+        if local:
+            files[r["id"]] = str(local)
+        if not r["archived_at"]:
+            fresh.append(r)
+    sb.download("films", f["storage_path"], day_dir / "tagesfilm.mp4")
+
+    meta = f.get("meta") or {}
+    chapters = [{**ch, "clips": [{**c, "file": files.get(c.get("id"), "")} for c in ch["clips"]]}
+                for ch in meta.get("chapters", [])]
+    (day_dir / "meta.json").write_text(json.dumps({
+        "room_id": room["id"], "room": room["name"], "day": str(day),
+        "members_count": meta.get("members_count", 0), "chapters": chapters,
+    }, ensure_ascii=False, indent=2))
+
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    for r in fresh:
+        sb.patch("clips", f"id=eq.{r['id']}", {"archived_at": now_iso})
+    sb.remove("clips", [r["storage_path"] for r in fresh])
+    sb.patch("daily_films", f"room_id=eq.{room['id']}&day=eq.{day}", {"archived_at": now_iso})
+    log(f"{label(room)} {day}: archiviert, {len(fresh)} Rohclips online gelöscht")
 
 
 def compress_if_large(path: Path) -> Path:
@@ -460,10 +533,10 @@ def compress_if_large(path: Path) -> Path:
 
 def cleanup_old_films(sb):
     cutoff = (berlin_now().date() - dt.timedelta(days=KEEP_FILMS_DAYS)).isoformat()
-    old = sb.select("daily_films", f"day=lt.{cutoff}&select=room_id,day,storage_path")
+    old = sb.select("daily_films", f"day=lt.{cutoff}&archived_at=not.is.null&select=room_id,day,storage_path")
     if old:
         sb.remove("films", [f["storage_path"] for f in old])
-        sb.delete("daily_films", f"day=lt.{cutoff}")
+        sb.delete("daily_films", f"day=lt.{cutoff}&archived_at=not.is.null")
         log(f"{len(old)} alte Tagesfilme online gelöscht (lokal archiviert).")
 
 
@@ -641,6 +714,8 @@ def main():
     ap = argparse.ArgumentParser(description="Clips – Schnitt-Skript")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run")
+    c = sub.add_parser("cut")
+    c.add_argument("--check", action="store_true", help="nur Anzahl schneidbarer Tage ausgeben")
     s = sub.add_parser("seed")
     s.add_argument("--force", action="store_true")
     y = sub.add_parser("year")
@@ -663,6 +738,8 @@ def main():
     sb = connect(env)
     if args.cmd == "seed":
         return cmd_seed(sb, args)
+    if args.cmd == "cut" and args.check:
+        return print(len(cuttable_days(sb)))
 
     need_ffmpeg()
     lock = open(HERE / ".lock", "w")
@@ -675,10 +752,22 @@ def main():
         for room in sb.select("rooms", "select=id,name"):
             build_year(sb, archive_root(env), room, args.year)
         return
-    process_pending(sb, env)
+    if args.cmd == "cut":                 # GitHub: nur schneiden + aufräumen
+        cut_pending(sb)
+        cleanup_old_films(sb)
+        return
+    root = archive_root(env)              # Mac: Ersatz-Schnitt, Archiv, Jahresfilm
+    cut_pending(sb, root, wait_h=CUT_FALLBACK_H)
+    archive_pending(sb, root)
     maybe_build_years(sb, env)
     cleanup_old_films(sb)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:      # auf GitHub keine Details (öffentliche Logs)
+        if not CI:
+            raise
+        log(f"FEHLER: {type(e).__name__}")
+        sys.exit(1)
