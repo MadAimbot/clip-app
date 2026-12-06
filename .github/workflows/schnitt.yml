@@ -30,7 +30,10 @@ jobs:
 
       - name: Gibt es etwas zu schneiden?
         id: check
-        run: echo "todo=$(python3 mac/clips.py cut --check)" >> "$GITHUB_OUTPUT"
+        run: |
+          todo=$(python3 mac/clips.py cut --check)
+          echo "Zu schneiden: $todo Tag(e)"
+          echo "todo=$todo" >> "$GITHUB_OUTPUT"
 
       - name: ffmpeg bereitstellen
         if: steps.check.outputs.todo != '0'

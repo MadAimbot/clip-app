@@ -76,7 +76,12 @@ def load_env():
                 continue
             k, v = line.split("=", 1)
             env[k.strip()] = v.strip().strip('"').strip("'")
-    env.update({k: v for k, v in os.environ.items() if k.startswith(("SUPABASE_", "CLIPS_"))})
+    for k, v in os.environ.items():
+        if k.startswith(("SUPABASE_", "CLIPS_")):
+            v = v.strip().strip('"').strip("'").strip()
+            if v.startswith(k + "="):          # versehentlich mitkopiertes "NAME=" entfernen
+                v = v[len(k) + 1:].strip().strip('"').strip("'")
+            env[k] = v
     return env
 
 
