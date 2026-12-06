@@ -401,6 +401,9 @@ def safe_error(e):
     where = " ← ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}"
                        for f in reversed(traceback.extract_tb(e.__traceback__)[-4:]))
     status = f" HTTP {e.status}" if getattr(e, "status", None) else ""
+    if getattr(e, "status", None) in (401, 403):
+        k = load_env().get("SUPABASE_SECRET_KEY", "")
+        status += f" (Schlüssel: {len(k)} Zeichen, beginnt mit sb_secret_: {'ja' if k.startswith('sb_secret_') else 'nein'})"
     return f"{type(e).__name__}{status} @ {where}"
 
 
@@ -785,5 +788,5 @@ if __name__ == "__main__":
     except Exception as e:      # auf GitHub keine Details (öffentliche Logs)
         if not CI:
             raise
-        log(f"FEHLER: {safe_error(e)}")
+        print(f"[{dt.datetime.now(TZ):%Y-%m-%d %H:%M:%S}] FEHLER: {safe_error(e)}", file=sys.stderr, flush=True)
         sys.exit(1)
