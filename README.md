@@ -10,8 +10,9 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
 - **Accounts:** keine Registrierung. Nur der Admin legt Accounts an (Name, Profilfarbe, Räume). Jeder bekommt einen persönlichen Code `XX-0000`, gespeichert als bcrypt-Hash. Nach 10 Fehlversuchen wird gesperrt; „Neuer Code“ macht alten Code und alle Sitzungen ungültig.
 - **Technik der Anmeldung:** Jedes Gerät hat eine unsichtbare anonyme Supabase-Sitzung. Rechte gibt es erst, wenn sie per Name + Code mit einem Account verknüpft ist (Tabelle `sessions`). „Allow anonymous sign-ins“ muss deshalb **an** bleiben.
 - **Räume** sind komplett getrennt: Mitglieder sehen nur ihre Räume, Fenster und Filme.
-- **Schnitt auf GitHub:** Jeden Abend gegen 23:15 Uhr schneidet ein Mac-Server von GitHub Actions die Tagesfilme (kostenlos für öffentliche Repos). Der eigene Mac muss dafür nicht wach sein. Er holt später nur das Archiv ab und schneidet selbst nur als Ersatz, falls GitHub 3 Stunden nach Tagesschluss noch nicht geschnitten hat. GitHub-Logs sind öffentlich, deshalb gibt das Skript dort keine Namen aus.
-- **Speicher (1-GB-Gratislimit):** Rohclips werden online gelöscht, sobald der Mac sie archiviert hat. Tagesfilme bleiben 60 Tage online, das vollständige Archiv liegt auf dem Mac (`~/Movies/Clips-Archiv`).
+- **Filme-Tab als Feed:** Der neueste Tagesfilm startet beim Antippen sofort mit Ton, nach oben wischen zeigt ältere Filme.
+- **Schnitt auf GitHub:** Jeden Abend um 23:10 Uhr stößt Supabase (pg_cron, SQL 007) den GitHub-Lauf an, weil GitHubs eigener Zeitplan oft Stunden zu spät startet. Dann schneidet ein Mac-Server von GitHub Actions die Tagesfilme (kostenlos für öffentliche Repos). Der eigene Mac muss dafür nicht wach sein. Er holt später nur das Archiv ab und schneidet selbst nur als Ersatz, falls GitHub 3 Stunden nach Tagesschluss noch nicht geschnitten hat. GitHub-Logs sind öffentlich, deshalb gibt das Skript dort keine Namen aus.
+- **Speicher (1-GB-Gratislimit):** Rohclips werden online gelöscht, sobald der Mac sie archiviert hat. Pro Raum bleiben die letzten 3 Tagesfilme online (ältere erst, wenn sie im Mac-Archiv sind), das vollständige Archiv liegt auf dem Mac (`~/Movies/Clips-Archiv`).
 - **Jahresfilm:** pro Tag das beste Fenster (70 % Gruppenbeteiligung, 30 % Audio-Energie), höchstens 6 Minuten.
 - **Datenschutz im Repo:** keine echten Namen, Codes oder Schlüssel im öffentlichen Code. Private Dateien enden auf `.local.*` oder heißen `.env` und sind von Git ausgeschlossen.
 
@@ -26,7 +27,7 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
 
 ## Einrichtung
 
-1. **Datenbank:** `supabase/002_accounts_raeume.sql` bis `supabase/006_zeiten_pro_raum.sql` der Reihe nach je einmal im Supabase SQL Editor ausführen. (`schema.sql` ist die alte Version 1 und wird ersetzt.)
+1. **Datenbank:** `supabase/002_accounts_raeume.sql` bis `supabase/007_schnitt_timer.sql` der Reihe nach je einmal im Supabase SQL Editor ausführen. (`schema.sql` ist die alte Version 1 und wird ersetzt.)
 2. **Schlüssel:** `cp mac/.env.example mac/.env` und den Secret Key (`sb_secret_…`) eintragen.
 3. **Start-Accounts:** Namen in `mac/start-accounts.local.txt` eintragen, dann
    ```bash
@@ -35,7 +36,8 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
    Die Codes stehen danach nur in `mac/zugangscodes.local.txt`.
 4. **ffmpeg:** `brew install ffmpeg` (Swift ist über die Xcode Command Line Tools schon da).
 5. **GitHub-Schnitt:** Secret `SUPABASE_SECRET_KEY` im Repo hinterlegen (Settings → Secrets and variables → Actions).
-6. **Autostart (Archiv):** `python3 mac/clips.py install-autostart`. Läuft alle 30 Minuten, um 23:10 Uhr und nach dem Aufwachen. Log: `~/Library/Logs/clips-schnitt.log`
+6. **Pünktlicher Start:** Fine-grained GitHub-Token (nur dieses Repo, „Actions: Read and write“) im Supabase Vault als `github_dispatch_token` speichern. Läuft nach max. 1 Jahr ab.
+7. **Autostart (Archiv):** `python3 mac/clips.py install-autostart`. Läuft alle 30 Minuten, um 23:10 Uhr und nach dem Aufwachen. Log: `~/Library/Logs/clips-schnitt.log`
 
 ## Befehle
 

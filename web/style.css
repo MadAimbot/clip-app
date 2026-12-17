@@ -518,3 +518,77 @@ svg { display: block; }
 @media (min-width: 700px) {
   .pane { padding-left: calc((100vw - 560px) / 2); padding-right: calc((100vw - 560px) / 2); }
 }
+
+/* ---------------------------------------------------------------------
+   Filme-Feed: ein Film pro Bildschirm, nach oben wischen → ältere
+   --------------------------------------------------------------------- */
+.pane-feed { position: relative; padding: 0; overflow: hidden; background: #000; }
+.feed {
+  height: 100%; overflow-y: auto; overscroll-behavior: contain;
+  scroll-snap-type: y mandatory; scrollbar-width: none;
+}
+.feed::-webkit-scrollbar { display: none; }
+.feed-item {
+  position: relative; height: 100%;
+  scroll-snap-align: start; scroll-snap-stop: always;
+  overflow: hidden;
+}
+.feed-stage { position: absolute; inset: 0; display: grid; place-items: center; cursor: pointer; }
+.feed-stage video {
+  position: absolute; left: 12px; right: 12px;
+  top: calc(var(--safe-t) + 56px); bottom: calc(var(--safe-b) + 206px);
+  width: calc(100% - 24px); height: calc(100% - var(--safe-t) - var(--safe-b) - 262px);
+  object-fit: contain; background: #000;
+}
+/* Unten etwas abdunkeln, damit der Text auf jedem Film lesbar bleibt */
+.feed-info {
+  position: absolute; z-index: 1; left: 20px; right: 20px;
+  bottom: calc(var(--safe-b) + 88px);
+  pointer-events: none;
+}
+.feed-kicker {
+  margin: 0 0 2px; font-size: 13px; font-weight: 600; letter-spacing: 0.01em;
+  color: var(--yellow); text-transform: uppercase;
+}
+.feed-title { margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.025em; line-height: 1.12; }
+.feed-sub { margin: 4px 0 0; font-size: 15px; color: var(--label-2); }
+.feed-hint { margin: 10px 0 0; font-size: 13px; color: var(--label-3); }
+.feed-hint::before { content: "↑ "; }
+.feed-progress {
+  position: absolute; z-index: 1; left: 20px; right: 20px; height: 3px;
+  bottom: calc(var(--safe-b) + 194px);
+  border-radius: 2px; background: rgba(255, 255, 255, 0.18); overflow: hidden;
+}
+.feed-progress i {
+  display: block; height: 100%; background: #fff;
+  transform: scaleX(0); transform-origin: left; transition: transform 250ms linear;
+}
+.feed-item:not(.current) .feed-progress i { transform: scaleX(0) !important; transition: none; }
+/* Großes Play-Symbol nur, wenn pausiert */
+.feed-play {
+  position: absolute; z-index: 1; left: 50%; top: calc(50% - 70px + var(--safe-t) / 2);
+  width: 76px; height: 76px; margin: -38px 0 0 -38px; border-radius: 50%;
+  display: grid; place-items: center; color: #fff;
+  background: rgba(0, 0, 0, 0.42);
+  -webkit-backdrop-filter: blur(16px) saturate(160%); backdrop-filter: blur(16px) saturate(160%);
+  box-shadow: var(--edge);
+  opacity: 0; transform: scale(0.86); pointer-events: none;
+  transition: opacity 180ms ease-out, transform 280ms cubic-bezier(.2, .8, .2, 1);
+}
+.feed-play svg { width: 24px; margin-left: 4px; }
+.feed-paused .feed-item.current .feed-play { opacity: 1; transform: none; }
+.feed-sound {
+  position: absolute; z-index: 2; right: 16px;
+  top: calc(var(--safe-t) + 64px);
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center;
+}
+.feed-empty {
+  position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center;
+  padding: 0 40px; text-align: center; color: var(--label-2);
+}
+.feed-empty-title { margin: 0 0 6px; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: var(--label); }
+.feed-empty p { margin: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .feed-play, .feed-progress i { transition: none; }
+}

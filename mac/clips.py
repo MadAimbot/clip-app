@@ -39,7 +39,7 @@ PROCESS_AFTER = dt.time(23, 5)      # ab dann ist der Tag abgeschlossen
 W, H, FPS = 1080, 1920, 30          # 9:16-Hochformat
 CLIP_S = 5.0
 INTRO_S = 2.0
-KEEP_FILMS_DAYS = 60                # so lange bleiben Tagesfilme online (1-GB-Limit)
+KEEP_FILMS = 3                      # so viele Tagesfilme bleiben pro Raum online
 YEAR_MAX_MIN = 6                    # Höchstlänge Jahresfilm
 GRID = (24, 250, 1032, 1630)        # x, y, Breite, Höhe des Video-Rasters
 GAP = 16
@@ -571,12 +571,21 @@ def compress_if_large(path: Path) -> Path:
 
 
 def cleanup_old_films(sb):
-    cutoff = (berlin_now().date() - dt.timedelta(days=KEEP_FILMS_DAYS)).isoformat()
-    old = sb.select("daily_films", f"day=lt.{cutoff}&archived_at=not.is.null&select=room_id,day,storage_path")
-    if old:
+    """Pro Raum bleiben nur die neuesten KEEP_FILMS Tagesfilme online.
+    Ältere werden nur gelöscht, wenn der Mac sie schon archiviert hat."""
+    removed = 0
+    for room in sb.select("rooms", "select=id"):
+        old = sb.select("daily_films", f"room_id=eq.{room['id']}&select=day,storage_path,archived_at"
+                                       f"&order=day.desc&offset={KEEP_FILMS}")
+        old = [f for f in old if f["archived_at"]]
+        if not old:
+            continue
         sb.remove("films", [f["storage_path"] for f in old])
-        sb.delete("daily_films", f"day=lt.{cutoff}&archived_at=not.is.null")
-        log(f"{len(old)} alte Tagesfilme online gelöscht (lokal archiviert).")
+        days = ",".join(f["day"] for f in old)
+        sb.delete("daily_films", f"room_id=eq.{room['id']}&day=in.({days})")
+        removed += len(old)
+    if removed:
+        log(f"{removed} ältere Tagesfilme online gelöscht (lokal archiviert).")
 
 
 # ---------------------------------------------------------------------------

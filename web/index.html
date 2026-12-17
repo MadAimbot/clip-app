@@ -87,14 +87,14 @@
           </div>
 
           <!-- Filme -->
-          <div class="pane" id="pane-films" role="tabpanel" aria-label="Filme">
-            <h1 class="large-title">Filme</h1>
-            <div id="year-films"></div>
-            <h2 class="section-title">Tagesfilme</h2>
-            <ul id="films" class="list material"></ul>
-            <p id="films-empty" class="empty" hidden>
-              Noch kein Film. Der erste Tagesfilm erscheint nach 23 Uhr – vorher bleibt alles geheim.
-            </p>
+          <div class="pane pane-feed" id="pane-films" role="tabpanel" aria-label="Filme">
+            <div class="feed" id="feed"></div>
+            <video id="feed-video" playsinline preload="auto" loop hidden></video>
+            <button class="feed-sound glass-btn pressable" id="feed-sound" aria-label="Ton ausschalten" hidden></button>
+            <div class="feed-empty" id="films-empty" hidden>
+              <p class="feed-empty-title">Noch kein Film</p>
+              <p>Der Tagesfilm erscheint jeden Abend nach 23 Uhr – vorher bleibt alles geheim.</p>
+            </div>
           </div>
         </div>
       </div>
@@ -250,19 +250,6 @@
       </div>
     </section>
 
-    <!-- Film ansehen -->
-    <section class="sheet sheet-large sheet-film" id="sheet-film" hidden role="dialog" aria-modal="true" aria-label="Film">
-      <div class="sheet-handle">
-        <span class="grabber"></span>
-        <div class="sheet-titlebar">
-          <h2 id="film-title"></h2>
-          <button class="text-btn pressable" data-close>Fertig</button>
-        </div>
-      </div>
-      <div class="sheet-body">
-        <video id="film-video" playsinline controls></video>
-      </div>
-    </section>
   </div>
 
   <!-- Geführte Tour -->
