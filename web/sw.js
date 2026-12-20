@@ -1,8 +1,8 @@
 // Service Worker – macht die Web-App installierbar.
-// Später kommen hier die Push-Nachrichten (Erinnerungen) rein.
+// Zeigt außerdem die Push-Erinnerungen an (unten).
 
-const CACHE = 'clips-v7';
-const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'api.js', 'config.js', 'spring.js', 'sheet.js', 'tour.js',
+const CACHE = 'clips-v8';
+const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'api.js', 'config.js', 'spring.js', 'sheet.js', 'tour.js', 'push.js',
   'manifest.webmanifest', 'icon.svg', 'apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {
@@ -29,4 +29,19 @@ self.addEventListener('fetch', (e) => {
       })
       .catch(() => caches.match(e.request))
   );
+});
+
+// ---------- Push-Erinnerungen ----------
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data.json(); } catch { /* leere Nachricht */ }
+  e.waitUntil(self.registration.showNotification(d.title || 'Clips', {
+    body: d.body || 'Zeit für deinen Clip.', tag: d.tag, renotify: !!d.tag, icon: 'icon-192.png', badge: 'icon-192.png',
+  }));
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) =>
+    cs.length ? cs[0].focus() : self.clients.openWindow('./')));
 });

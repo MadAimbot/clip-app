@@ -1,6 +1,6 @@
 # Clips
 
-Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts ein geheimer Tagesfilm im Split-Screen, am Jahresende der Rückblick. Kosten: 0 €.
+Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts ein geheimer Tagesfilm mit allen Clips nacheinander, einmal im Jahr der Rückblick. Kosten: 0 €.
 
 ## Entscheidungen
 
@@ -13,7 +13,9 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
 - **Filme-Tab als Feed:** Der neueste Tagesfilm startet beim Antippen sofort mit Ton, nach oben wischen zeigt ältere Filme.
 - **Schnitt auf GitHub:** Jeden Abend um 23:10 Uhr stößt Supabase (pg_cron, SQL 007) den GitHub-Lauf an, weil GitHubs eigener Zeitplan oft Stunden zu spät startet. Dann schneidet ein Mac-Server von GitHub Actions die Tagesfilme (kostenlos für öffentliche Repos). Der eigene Mac muss dafür nicht wach sein. Er holt später nur das Archiv ab und schneidet selbst nur als Ersatz, falls GitHub 3 Stunden nach Tagesschluss noch nicht geschnitten hat. GitHub-Logs sind öffentlich, deshalb gibt das Skript dort keine Namen aus.
 - **Speicher (1-GB-Gratislimit):** Rohclips werden online gelöscht, sobald der Mac sie archiviert hat. Pro Raum bleiben die letzten 3 Tagesfilme online (ältere erst, wenn sie im Mac-Archiv sind), das vollständige Archiv liegt auf dem Mac (`~/Movies/Clips-Archiv`).
-- **Jahresfilm:** pro Tag das beste Fenster (70 % Gruppenbeteiligung, 30 % Audio-Energie), höchstens 6 Minuten.
+- **Voting:** Ab 4 Clips am Tag verteilt jeder bis zu 3 Votes (nicht an sich selbst), solange der Film online ist.
+- **Jahresfilm:** auf Abruf (`clips.py year`), nur lokal auf dem Mac, ohne Längengrenze. Ein Clip pro Tag: die meisten Votes gewinnen, bei 1–3 Clips, Gleichstand oder ohne Votes entscheidet der Zufall. Jeder bekommt mindestens 20 Plätze pro vollem Jahr (anteilig), getauscht wird an den knappsten Tagen.
+- **Push-Erinnerungen:** Fenster beginnt (alle), Halbzeit (freiwillig) und 15 Minuten vor Schluss (nur ohne Clip). Supabase prüft jede Minute (SQL 009) und weckt die Edge Function `supabase/functions/push`. iPhone: ab iOS 16.4, App muss auf dem Home-Bildschirm liegen.
 - **Datenschutz im Repo:** keine echten Namen, Codes oder Schlüssel im öffentlichen Code. Private Dateien enden auf `.local.*` oder heißen `.env` und sind von Git ausgeschlossen.
 
 ## Aufbau
@@ -27,7 +29,7 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
 
 ## Einrichtung
 
-1. **Datenbank:** `supabase/002_accounts_raeume.sql` bis `supabase/007_schnitt_timer.sql` der Reihe nach je einmal im Supabase SQL Editor ausführen. (`schema.sql` ist die alte Version 1 und wird ersetzt.)
+1. **Datenbank:** `supabase/002_accounts_raeume.sql` bis `supabase/009_push.sql` der Reihe nach je einmal im Supabase SQL Editor ausführen. (`schema.sql` ist die alte Version 1 und wird ersetzt.)
 2. **Schlüssel:** `cp mac/.env.example mac/.env` und den Secret Key (`sb_secret_…`) eintragen.
 3. **Start-Accounts:** Namen in `mac/start-accounts.local.txt` eintragen, dann
    ```bash
@@ -42,10 +44,10 @@ Private 5-Sekunden-Vlog-Web-App für Freundesgruppen: drei Clips am Tag, nachts 
 ## Befehle
 
 ```bash
-python3 mac/clips.py run                 # Mac: Ersatz-Schnitt, Archiv, Jahresfilm, aufräumen
+python3 mac/clips.py run                 # Mac: Ersatz-Schnitt, Archiv, aufräumen
 python3 mac/clips.py cut                 # nur schneiden (so läuft es auf GitHub)
 python3 mac/clips.py demo --people 7     # Probefilm aus Testclips, ohne Supabase
-python3 mac/clips.py year 2026           # Jahresfilm manuell
+python3 mac/clips.py year                # Jahresfilm (--from/--to JJJJ-MM-TT, --room NAME)
 cd web && python3 -m http.server 5173    # App lokal starten
 ```
 
@@ -58,5 +60,5 @@ cd web && python3 -m http.server 5173    # App lokal starten
 5. [x] Mac-Skript: Tagesfilm-Schnitt (mit Demo getestet: 1, 2, 3, 7 und 9 Personen)
 6. [ ] SQL v2 ausführen, Start-Accounts anlegen, Ende-zu-Ende-Test
 7. [ ] Autostart einrichten, Test mit der Stammcrew
-8. [ ] Push-Erinnerungen
-9. [ ] Jahresfilm mit echtem Archiv testen
+8. [x] Push-Erinnerungen
+9. [x] Jahresfilm mit echtem Archiv testen

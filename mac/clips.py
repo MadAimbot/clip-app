@@ -3,9 +3,9 @@
 Clips – Schnitt-Skript für den Mac (nur Python-Bordmittel + ffmpeg).
 
 Befehle:
-  python3 mac/clips.py run                 Tagesfilme schneiden, archivieren, online aufräumen, Jahresfilm
+  python3 mac/clips.py run                 Tagesfilme schneiden, archivieren, online aufräumen
   python3 mac/clips.py seed                Start-Accounts aus start-accounts.local.txt anlegen
-  python3 mac/clips.py year 2026           Jahresfilm manuell bauen
+  python3 mac/clips.py year                Jahresfilm bauen (nur lokal; --from/--to JJJJ-MM-TT, --room NAME)
   python3 mac/clips.py demo --people 7     Probefilm aus Testclips (ohne Supabase)
   python3 mac/clips.py install-autostart   Automatischen Start per launchd einrichten
   python3 mac/clips.py uninstall-autostart
@@ -13,10 +13,12 @@ Befehle:
 Konfiguration in mac/.env (siehe .env.example). Der Secret-Key darf NIE ins Repo.
 """
 import argparse
+import base64
 import datetime as dt
 import fcntl
 import json
 import os
+import random
 import re
 import secrets
 import shutil
@@ -40,10 +42,8 @@ W, H, FPS = 1080, 1920, 30          # 9:16-Hochformat
 CLIP_S = 5.0
 INTRO_S = 2.0
 KEEP_FILMS = 3                      # so viele Tagesfilme bleiben pro Raum online
-YEAR_MAX_MIN = 6                    # Höchstlänge Jahresfilm
-GRID = (24, 250, 1032, 1630)        # x, y, Breite, Höhe des Video-Rasters
-GAP = 16
-RADIUS = 34
+DAY_SIZE = (720, 1280)              # Tagesfilm online: kleiner, weil alle Clips nacheinander laufen
+YEAR_FAIR = 20                      # Mindestplätze pro Person in einem vollen Jahr (365 Tage)
 
 YELLOW = "#FFD60A"
 GRAY = "#8E8E93"
@@ -56,6 +56,9 @@ MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli",
 WEEKDAYS = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"]
 
 ENC_V = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-r", str(FPS)]
+# Tagesfilm: begrenzte Bitrate, damit 24 Clips sicher unter 50 MB bleiben (Supabase-Grenze pro Datei)
+ENC_DAY = ["-c:v", "libx264", "-preset", "medium", "-crf", "25", "-maxrate", "2200k", "-bufsize", "4400k",
+           "-pix_fmt", "yuv420p", "-r", str(FPS)]
 ENC_A = ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2"]
 
 
@@ -203,18 +206,6 @@ def mean_volume_db(path: Path) -> float:
     return float(m.group(1)) if m else -91.0
 
 
-def make_mask(workdir: Path, w, h) -> Path:
-    """Graustufen-Maske mit abgerundeten Ecken für eine Rasterzelle."""
-    p = workdir / f"mask_{w}x{h}.png"
-    if not p.exists():
-        r = RADIUS
-        expr = (f"if(lte(pow(max(max({r}-X\\,X-({w}-1-{r}))\\,0)\\,2)"
-                f"+pow(max(max({r}-Y\\,Y-({h}-1-{r}))\\,0)\\,2)\\,{r*r})\\,255\\,0)")
-        ff(["-f", "lavfi", "-i", f"color=c=white:s={w}x{h}", "-vf", f"format=gray,geq=lum='{expr}'",
-            "-frames:v", "1", str(p)])
-    return p
-
-
 def make_pill(workdir: Path, name: str, color: str, small: bool, max_w: int) -> tuple:
     """Abgerundete Namens-Pill mit Farbpunkt → (PNG, Breite, Höhe)."""
     p = workdir / f"pill_{secrets.token_hex(4)}.png"
@@ -223,116 +214,60 @@ def make_pill(workdir: Path, name: str, color: str, small: bool, max_w: int) -> 
     return p, w, h
 
 
-def grid_cells(n):
-    x0, y0, aw, ah = GRID
-    if n <= 1:
-        cols, rows = 1, 1
-    elif n == 2:
-        cols, rows = 2, 1
-    elif n <= 4:
-        cols, rows = 2, 2
-    elif n <= 6:
-        cols, rows = 2, 3
-    else:
-        cols, rows = 3, 3
-    rows = min(rows, -(-n // cols))
-    cw = (aw - (cols - 1) * GAP) // cols
-    ch = (ah - (rows - 1) * GAP) // rows
-    ch = min(ch, int(cw / 0.5625)) if n > 1 else ch   # nicht höher als 9:16
-    cw -= cw % 2
-    ch -= ch % 2
-    total_h = rows * ch + (rows - 1) * GAP
-    ys = y0 + (ah - total_h) // 2
-    cells, i = [], 0
-    for r in range(rows):
-        k = min(cols, n - i)
-        row_w = k * cw + (k - 1) * GAP
-        xs = x0 + (aw - row_w) // 2
-        for c in range(k):
-            cells.append((xs + c * (cw + GAP), ys + r * (ch + GAP), cw, ch))
-            i += 1
-    return cells
-
-
 # ---------------------------------------------------------------------------
 # Rendern
 # ---------------------------------------------------------------------------
-def render_chapter(clips, title, subtitle, out: Path, workdir: Path):
-    """
-    Ein Kapitel = alle Clips eines Fensters gleichzeitig im Split-Screen (1–9 Personen).
-    clips: [{path, name, color, db}]
-    """
-    clips = clips[:9]
-    n = len(clips)
-    cells = grid_cells(n)
-    small = n > 4
-    args, fc = [], []
-    idx = 0
-
-    def add_input(*a):
-        nonlocal idx
-        args.extend(a)
-        idx += 1
-        return idx - 1
-
-    vin, ain, masks, pills = [], [], [], []
-    for c in clips:
-        vin.append(add_input("-i", str(c["path"])))
-    for c in clips:
-        ain.append(vin[clips.index(c)] if has_audio(c["path"]) else
-                   add_input("-f", "lavfi", "-t", str(CLIP_S), "-i", "anullsrc=r=48000:cl=stereo"))
-    for (x, y, w, h) in cells:
-        masks.append(add_input("-loop", "1", "-framerate", str(FPS), "-t", str(CLIP_S),
-                               "-i", str(make_mask(workdir, w, h))))
-    pill_dims = []
-    for c, (x, y, w, h) in zip(clips, cells):
-        p, pw, ph = make_pill(workdir, c["name"], c["color"], small, w - 28)
-        pills.append(add_input("-loop", "1", "-framerate", str(FPS), "-t", str(CLIP_S), "-i", str(p)))
-        pill_dims.append((pw, ph))
-
-    hdr_png = workdir / f"header_{secrets.token_hex(4)}.png"
-    render_png({"type": "header", "out": str(hdr_png), "title": title, "subtitle": subtitle, "width": W, "height": 240})
-    hdr = add_input("-loop", "1", "-framerate", str(FPS), "-t", str(CLIP_S), "-i", str(hdr_png))
-    fc.append(f"color=c=black:s={W}x{H}:r={FPS}:d={CLIP_S}[bgc]")
-    fc.append(f"[bgc][{hdr}:v]overlay=0:0:eof_action=pass[bg0]")
-
-    last = "bg0"
-    for i, (c, (x, y, w, h)) in enumerate(zip(clips, cells)):
-        fc.append(f"[{vin[i]}:v]setpts=PTS-STARTPTS,fps={FPS},"
-                  f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1,"
-                  f"trim=duration={CLIP_S},tpad=stop_mode=clone:stop_duration={CLIP_S},"
-                  f"trim=duration={CLIP_S},setpts=PTS-STARTPTS,format=yuva420p[v{i}]")
-        fc.append(f"[{masks[i]}:v]format=gray[m{i}]")
-        fc.append(f"[v{i}][m{i}]alphamerge[r{i}]")
-        fc.append(f"[{last}][r{i}]overlay={x}:{y}:eof_action=pass[o{i}]")
-        pw, ph = pill_dims[i]
-        fc.append(f"[o{i}][{pills[i]}:v]overlay={x + 14}:{y + h - ph - 14}:eof_action=pass[p{i}]")
-        last = f"p{i}"
-    fc.append(f"[{last}]trim=duration={CLIP_S},setpts=PTS-STARTPTS[vout]")
-
-    # Audio-Mix: lautester Sprecher im Fokus, Rest sanft darunter, Limiter gegen Übersteuern
-    loudest = max(range(n), key=lambda i: clips[i]["db"])
-    for i in range(n):
-        vol = 1.0 if (i == loudest or n == 1) else 0.32
-        fc.append(f"[{ain[i]}:a]aresample=48000,aformat=channel_layouts=stereo,"
-                  f"atrim=0:{CLIP_S},apad=whole_dur={CLIP_S},asetpts=PTS-STARTPTS,volume={vol}[a{i}]")
-    fc.append("".join(f"[a{i}]" for i in range(n)) +
-              f"amix=inputs={n}:normalize=0:duration=longest,alimiter=limit=0.9,atrim=0:{CLIP_S}[aout]")
-
+def render_single(c, caption, out: Path, workdir: Path, size=(W, H)):
+    """Ein Clip bildschirmfüllend: Name unten links, Fenster/Datum oben links."""
+    w, h = size
+    k = w / W
+    name_png, _, ph = make_pill(workdir, c["name"], c["color"], False, W - 120)
+    cap_png, _, _ = make_pill(workdir, caption, GRAY, False, W - 120)
+    args = ["-i", str(c["path"])]
+    for png in (name_png, cap_png):
+        args += ["-loop", "1", "-framerate", str(FPS), "-t", str(CLIP_S), "-i", str(png)]
+    audio = "0:a"
+    if not has_audio(c["path"]):
+        args += ["-f", "lavfi", "-t", str(CLIP_S), "-i", "anullsrc=r=48000:cl=stereo"]
+        audio = "3:a"
+    # Leise Clips anheben, laute etwas senken (Stille bleibt Stille)
+    gain = min(max(-20 - c["db"], -6), 12) if c["db"] > -60 else 0
+    fc = [f"[0:v]setpts=PTS-STARTPTS,fps={FPS},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},"
+          f"setsar=1,tpad=stop_mode=clone:stop_duration={CLIP_S},trim=duration={CLIP_S},setpts=PTS-STARTPTS[v]",
+          f"[1:v]scale=trunc(iw*{k:.4f}/2)*2:-2[n]",
+          f"[2:v]scale=trunc(iw*{k:.4f}/2)*2:-2[c]",
+          f"[v][n]overlay={int(36 * k)}:H-h-{int(44 * k)}:eof_action=pass[a1]",
+          f"[a1][c]overlay={int(36 * k)}:{int(44 * k)}:eof_action=pass,trim=duration={CLIP_S},format=yuv420p[vout]",
+          f"[{audio}]aresample=48000,aformat=channel_layouts=stereo,atrim=0:{CLIP_S},apad=whole_dur={CLIP_S},"
+          f"asetpts=PTS-STARTPTS,volume={gain:.1f}dB,alimiter=limit=0.9:level=false,atrim=0:{CLIP_S}[aout]"]
     ff([*args, "-filter_complex", ";".join(fc), "-map", "[vout]", "-map", "[aout]",
-        *ENC_V, *ENC_A, "-t", str(CLIP_S), "-movflags", "+faststart", str(out)])
+        *(ENC_DAY if size == DAY_SIZE else ENC_V), *ENC_A, "-t", str(CLIP_S), "-movflags", "+faststart", str(out)])
 
 
-def render_intro(title, line2, line3, out: Path, workdir: Path, dur=INTRO_S):
+def duration_of(path: Path) -> float:
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                       capture_output=True, text=True)
+    return float(r.stdout.strip() or 0)
+
+
+def thumb_b64(path: Path, workdir: Path) -> str:
+    """Kleines Vorschaubild für die Voting-Übersicht (als Text in den Metadaten)."""
+    p = workdir / f"thumb_{secrets.token_hex(4)}.jpg"
+    ff(["-ss", "1", "-i", str(path), "-frames:v", "1", "-vf", "crop=iw*0.84:ih*0.84,scale=180:-2", "-q:v", "9", str(p)])
+    return base64.b64encode(p.read_bytes()).decode()
+
+
+def render_intro(title, line2, line3, out: Path, workdir: Path, dur=INTRO_S, size=(W, H)):
     card = workdir / f"intro_{secrets.token_hex(4)}.png"
     render_png({"type": "intro", "out": str(card), "title": title, "line2": line2, "line3": line3,
                 "width": W, "height": H})
     vf = (f"color=c=black:s={W}x{H}:r={FPS}:d={dur}[bg];"
           f"[1:v]format=rgba,fade=t=in:st=0:d=0.35:alpha=1,fade=t=out:st={dur - 0.35}:d=0.35:alpha=1[t];"
-          f"[bg][t]overlay=0:0:eof_action=pass,trim=duration={dur},setpts=PTS-STARTPTS[v]")
+          f"[bg][t]overlay=0:0:eof_action=pass,trim=duration={dur},setpts=PTS-STARTPTS,"
+          f"scale={size[0]}:{size[1]},setsar=1,format=yuv420p[v]")
     ff(["-f", "lavfi", "-t", str(dur), "-i", "anullsrc=r=48000:cl=stereo",
         "-loop", "1", "-framerate", str(FPS), "-t", str(dur), "-i", str(card),
-        "-filter_complex", vf, "-map", "[v]", "-map", "0:a", *ENC_V, *ENC_A,
+        "-filter_complex", vf, "-map", "[v]", "-map", "0:a", *(ENC_DAY if size == DAY_SIZE else ENC_V), *ENC_A,
         "-t", str(dur), "-movflags", "+faststart", str(out)])
 
 
@@ -365,28 +300,33 @@ def windows_for(sb, room_id, day):
 
 
 def build_day_film(room_name, day, members_count, clips_by_slot, out: Path, workdir: Path, windows=None):
-    """clips_by_slot: {slot: [{path,name,color,db}]} → (Dauer, Kapitel-Metadaten)"""
-    parts, chapters = [], []
+    """Alle Clips nacheinander. clips_by_slot: {slot: [{path,name,color,db}]} → (Dauer, Kapitel-Metadaten)
+    Jeder Clip bekommt in den Metadaten seine Startzeit t (zum Weitertippen) und ein Vorschaubild."""
     slots = [s for s in (1, 2, 3) if clips_by_slot.get(s)]
     people = len({c["name"] for s in slots for c in clips_by_slot[s]})
+    n = sum(len(clips_by_slot[s]) for s in slots)
     intro = workdir / "intro.mp4"
     render_intro(room_name, german_date(day),
-                 f"{len(slots)} Kapitel · {people} {'Person' if people == 1 else 'Leute'}", intro, workdir)
-    parts.append(intro)
+                 f"{n} {'Clip' if n == 1 else 'Clips'} · {people} {'Person' if people == 1 else 'Leute'}",
+                 intro, workdir, size=DAY_SIZE)
+    parts, chapters, t = [intro], [], duration_of(intro)
     for s in slots:
         label, a, b = SLOTS[s]
         if windows:
             a, b = hm(windows[2 * s - 2]), hm(windows[2 * s - 1])
         cs = sorted(clips_by_slot[s], key=lambda c: c["name"].lower())
-        part = workdir / f"kapitel_{s}.mp4"
-        render_chapter(cs, label, f"{a}–{b} Uhr · {len(cs)} von {members_count} dabei", part, workdir)
-        parts.append(part)
-        chapters.append({"slot": s, "participants": len(cs),
-                         "energy_db": max(c["db"] for c in cs),
-                         "clips": [{"file": str(c["path"]), "id": c.get("id"), "name": c["name"], "color": c["color"], "db": c["db"]}
-                                   for c in cs]})
+        metas = []
+        for i, c in enumerate(cs):
+            part = workdir / f"clip_{s}_{i}.mp4"
+            render_single(c, f"{label} · {a}–{b} Uhr", part, workdir, DAY_SIZE)
+            d = duration_of(part)
+            metas.append({"file": str(c["path"]), "id": c.get("id"), "name": c["name"], "color": c["color"],
+                          "db": c["db"], "t": round(t, 3), "d": round(d, 3), "thumb": thumb_b64(part, workdir)})
+            parts.append(part)
+            t += d
+        chapters.append({"slot": s, "participants": len(cs), "energy_db": max(c["db"] for c in cs), "clips": metas})
     concat(parts, out, workdir)
-    return INTRO_S + CLIP_S * len(slots), chapters
+    return round(t, 2), chapters
 
 
 # ---------------------------------------------------------------------------
@@ -542,7 +482,8 @@ def archive_day(sb, root: Path, f):
     sb.download("films", f["storage_path"], day_dir / "tagesfilm.mp4")
 
     meta = f.get("meta") or {}
-    chapters = [{**ch, "clips": [{**c, "file": files.get(c.get("id"), "")} for c in ch["clips"]]}
+    chapters = [{**ch, "clips": [{**{k: v for k, v in c.items() if k != "thumb"}, "file": files.get(c.get("id"), "")}
+                                 for c in ch["clips"]]}
                 for ch in meta.get("chapters", [])]
     (day_dir / "meta.json").write_text(json.dumps({
         "room_id": room["id"], "room": room["name"], "day": str(day),
@@ -591,67 +532,73 @@ def cleanup_old_films(sb):
 # ---------------------------------------------------------------------------
 # Jahresfilm
 # ---------------------------------------------------------------------------
-def build_year(sb, root: Path, room, year: int):
-    metas = []
-    for p in sorted((root / safe_name(room["name"]) / str(year)).glob("*/meta.json")):
+def pick_year_clips(days, votes, rng=random):
+    """Ein Clip pro Tag. days: [(Tag, [Clip])], votes: {clip_id: Anzahl} → [(Tag, Clip)]
+    - Meiste Votes gewinnen; Gleichstand oder keine Votes → Zufall.
+    - Danach Ausgleich: Wer unter dem Mindestanteil liegt, bekommt die Tage, an denen es am knappsten war.
+      Weggenommen wird nur jemandem, der selbst über dem Mindestanteil liegt."""
+    v = lambda c: votes.get(c["id"], 0)
+    chosen = {}
+    for day, clips in days:
+        top = max(v(c) for c in clips)
+        chosen[day] = rng.choice([c for c in clips if v(c) == top])
+    fair = round(YEAR_FAIR * min(len(days) / 365, 1))
+    count = lambda n: sum(1 for c in chosen.values() if c["name"] == n)
+    while True:
+        swaps = []
+        for day, clips in days:
+            win = chosen[day]
+            if count(win["name"]) <= fair:
+                continue
+            for c in clips:
+                if c["name"] != win["name"] and count(c["name"]) < fair:
+                    swaps.append((v(win) - v(c), count(c["name"]), rng.random(), day, c))
+        if not swaps:
+            return [(day, chosen[day]) for day, _ in days]
+        *_, day, c = min(swaps, key=lambda x: x[:3])     # knappster Tag zuerst
+        chosen[day] = c
+
+
+def build_year(sb, root: Path, room, start: dt.date, end: dt.date):
+    """Jahresfilm aus dem Mac-Archiv. Bleibt lokal in voller Qualität, ohne Längenbegrenzung."""
+    days = []
+    for p in sorted((root / safe_name(room["name"])).glob("*/*/meta.json")):
         try:
-            metas.append(json.loads(p.read_text()))
+            m = json.loads(p.read_text())
+            day = dt.date.fromisoformat(m["day"])
         except Exception:
-            pass
-    if not metas:
-        log(f"{room['name']} {year}: keine Tage im Archiv.")
-        return
-
-    # Pro Tag das beste Fenster: Gruppenbeteiligung (70 %) + Audio-Energie (30 %)
-    best = []
-    for m in metas:
-        def score(ch):
-            part = ch["participants"] / max(m["members_count"], 1)
-            energy = min(max((ch["energy_db"] + 60) / 60, 0), 1)
-            return 0.7 * part + 0.3 * energy
-        ch = max(m["chapters"], key=score)
-        if all(Path(c["file"]).exists() for c in ch["clips"]):
-            best.append((score(ch), dt.date.fromisoformat(m["day"]), ch))
-
-    max_segments = int((YEAR_MAX_MIN * 60 - INTRO_S) // CLIP_S)
-    chosen = sorted(sorted(best, key=lambda x: -x[0])[:max_segments], key=lambda x: x[1])
-    log(f"{room['name']} {year}: {len(chosen)} von {len(best)} Tagen im Jahresfilm")
-
-    out_dir = root / safe_name(room["name"]) / str(year)
-    out = out_dir / f"jahresfilm_{year}.mp4"
+            continue
+        clips = [{**c, "slot": ch["slot"]} for ch in m["chapters"] for c in ch["clips"]
+                 if c.get("file") and Path(c["file"]).is_file()]
+        if start <= day <= end and clips:
+            days.append((day, clips))
+    if not days:
+        return log(f"{room['name']}: keine Tage im Archiv.")
+    days.sort(key=lambda x: x[0])
+    votes, offset = {}, 0
+    while True:     # seitenweise, Supabase liefert höchstens 1000 Zeilen
+        rows = sb.select("votes", f"select=clip_id,clips!inner(room_id)&clips.room_id=eq.{room['id']}"
+                                  f"&order=clip_id,account_id&limit=1000&offset={offset}")
+        for r in rows:
+            votes[r["clip_id"]] = votes.get(r["clip_id"], 0) + 1
+        if len(rows) < 1000:
+            break
+        offset += 1000
+    chosen = pick_year_clips(days, votes)
+    first, last = days[0][0], days[-1][0]
+    title = f"Jahresrückblick {last.year}"
+    out = root / safe_name(room["name"]) / f"jahresfilm_{first}_bis_{last}.mp4"
     with tempfile.TemporaryDirectory(prefix="clips_year_") as tmp:
         tmp = Path(tmp)
         intro = tmp / "intro.mp4"
-        render_intro(f"Jahresrückblick {year}", room["name"], f"{len(chosen)} Tage", intro, tmp, dur=2.5)
+        render_intro(title, room["name"], f"{len(chosen)} {'Tag' if len(chosen) == 1 else 'Tage'}", intro, tmp, dur=2.5)
         parts = [intro]
-        for i, (_, day, ch) in enumerate(chosen):
+        for i, (day, c) in enumerate(chosen):
             part = tmp / f"tag_{i:03d}.mp4"
-            clips = [{"path": Path(c["file"]), "name": c["name"], "color": c["color"], "db": c["db"]}
-                     for c in ch["clips"]]
-            label = SLOTS[ch["slot"]][0]
-            render_chapter(clips, f"{day.day}. {MONTHS[day.month - 1]}", f"{label} · {len(clips)} dabei", part, tmp)
+            render_single({**c, "path": Path(c["file"])}, f"{day.day}. {MONTHS[day.month - 1]}", part, tmp)
             parts.append(part)
         concat(parts, out, tmp)
-
-    path = f"{room['id']}/jahr-{year}.mp4"
-    sb.upload("films", path, out)
-    sb.upsert("year_films", {"room_id": room["id"], "year": year, "storage_path": path,
-                             "duration_s": 2.5 + CLIP_S * len(chosen)}, "room_id,year")
-    log(f"  ✔ Jahresfilm {year} hochgeladen")
-
-
-def maybe_build_years(sb, env):
-    now = berlin_now()
-    years = []
-    if now.month == 12 and now.day == 31 and now.time() >= PROCESS_AFTER:
-        years.append(now.year)
-    if now.month == 1:          # Nachholen, falls der Mac an Silvester aus war
-        years.append(now.year - 1)
-    for year in years:
-        done = {f["room_id"] for f in sb.select("year_films", f"year=eq.{year}&select=room_id")}
-        for room in sb.select("rooms", "select=id,name"):
-            if room["id"] not in done:
-                build_year(sb, archive_root(env), room, year)
+    log(f"✔ {out} ({duration_of(out) / 60:.1f} min, {len(chosen)} Tage)")
 
 
 # ---------------------------------------------------------------------------
@@ -767,7 +714,9 @@ def main():
     s = sub.add_parser("seed")
     s.add_argument("--force", action="store_true")
     y = sub.add_parser("year")
-    y.add_argument("year", type=int)
+    y.add_argument("--from", dest="start", type=dt.date.fromisoformat, default=dt.date(2000, 1, 1))
+    y.add_argument("--to", dest="end", type=dt.date.fromisoformat, default=dt.date(2999, 1, 1))
+    y.add_argument("--room", help="nur dieser Raum")
     d = sub.add_parser("demo")
     d.add_argument("--people", type=int, default=7)
     d.add_argument("--out", default="~/Movies/Clips-Demo")
@@ -798,16 +747,16 @@ def main():
         return
     if args.cmd == "year":
         for room in sb.select("rooms", "select=id,name"):
-            build_year(sb, archive_root(env), room, args.year)
+            if not args.room or room["name"] == args.room:
+                build_year(sb, archive_root(env), room, args.start, args.end)
         return
     if args.cmd == "cut":                 # GitHub: nur schneiden + aufräumen
         cut_pending(sb)
         cleanup_old_films(sb)
         return
-    root = archive_root(env)              # Mac: Ersatz-Schnitt, Archiv, Jahresfilm
+    root = archive_root(env)              # Mac: Ersatz-Schnitt, Archiv
     cut_pending(sb, root, wait_h=CUT_FALLBACK_H)
     archive_pending(sb, root)
-    maybe_build_years(sb, env)
     cleanup_old_films(sb)
 
 

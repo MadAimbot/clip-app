@@ -4,6 +4,7 @@ import * as api from './api.js';
 import { Spring, reducedMotion } from './spring.js';
 import { Sheet, closeAllSheets } from './sheet.js';
 import { startTour } from './tour.js';
+import { pushSupported, pushOn, pushMid, enablePush, disablePush, setPushMid, syncPush, detachPush } from './push.js';
 
 // =====================================================================
 // Hilfen
@@ -60,6 +61,7 @@ const ICON = {
   chev: '<svg class="row-chev" viewBox="0 0 8 14"><path d="M1 1l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   soundOn: '<svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M15.5 8.5a5 5 0 010 7M18 6a8.5 8.5 0 010 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
   soundOff: '<svg viewBox="0 0 24 24"><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor"/><path d="M16 9.5l5 5M21 9.5l-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+  heart: '<svg viewBox="0 0 24 24"><path d="M12 20.5C6 16 3 12.6 3 8.9 3 6.2 5.1 4.2 7.6 4.2c1.8 0 3.4 1 4.4 2.6 1-1.6 2.600-2.600 4.400-2.600C18.900 4.200 21 6.200 21 8.900c0 3.700-3 7.100-9 11.600z" fill="currentColor"/></svg>',
   tick: '<svg class="tick" viewBox="0 0 16 12"><path d="M1.5 6.5l4 4 9-9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
 };
 
@@ -277,6 +279,17 @@ async function signedUrl(path) {
   return url;
 }
 
+// Clips eines Films mit Startzeit. Ältere Split-Screen-Filme: ein Abschnitt pro Fenster.
+function filmSegs(d) {
+  const chs = d.meta?.chapters || [];
+  const clips = chs.flatMap((c) => c.clips || []);
+  if (clips.length && clips.every((c) => c.t != null)) return clips;
+  return chs.map((_, i) => ({ t: 2 + CLIP_SECONDS * i, d: CLIP_SECONDS }));
+}
+
+const VOTE_MIN_CLIPS = 4;
+const VOTES_MAX = 3;
+
 function feedList(f) {
   const n = f.days.length;
   return [
@@ -285,12 +298,15 @@ function feedList(f) {
       kicker: i === 0 ? 'Neuester Tagesfilm' : `Tagesfilm · ${i + 1} von ${n}`,
       title: dayLabel(d.day),
       sub: `${Math.round(d.duration_s || 0)} Sek · ${d.participants || 0} dabei`,
+      segs: filmSegs(d),
+      votable: filmSegs(d).filter((c) => c.id).length >= VOTE_MIN_CLIPS,
     })),
     ...f.years.map((y) => ({
       path: y.storage_path,
       kicker: 'Jahresrückblick',
       title: String(y.year),
       sub: `${Math.max(1, Math.round((y.duration_s || 0) / 60))} Min · die besten Momente`,
+      segs: [],
     })),
   ];
 }
@@ -299,7 +315,7 @@ function renderFilms() {
   const items = feedList(state.films || { days: [], years: [] });
   $('films-empty').hidden = items.length > 0;
   $('feed-sound').hidden = !items.length;
-  const key = items.map((x) => x.path).join('|');
+  const key = items.map((x) => x.path + x.sub).join('|');
   if (key === feedKey) return;            // nichts Neues → laufenden Film nicht unterbrechen
   feedKey = key;
   feedItems = items;
@@ -310,14 +326,15 @@ function renderFilms() {
   feedIndex = -1;
   $('feed').replaceChildren(...items.map((it, i) =>
     h('section', { class: 'feed-item', 'aria-label': `${it.kicker}: ${it.title}` },
-      h('div', { class: 'feed-stage', onclick: feedToggle }),
+      h('div', { class: 'feed-stage', onclick: feedTap, onpointerdown: feedHold, oncontextmenu: (e) => e.preventDefault() }),
       h('span', { class: 'feed-play', html: ICON.play, 'aria-hidden': 'true' }),
       h('div', { class: 'feed-info' },
         h('p', { class: 'feed-kicker' }, it.kicker),
         h('h2', { class: 'feed-title' }, it.title),
         h('p', { class: 'feed-sub tabular' }, it.sub),
-        i === 0 && items.length > 1 ? h('p', { class: 'feed-hint' }, 'Nach oben wischen für ältere Filme') : null),
-      h('div', { class: 'feed-progress' }, h('i')))));
+        i === 0 && items.length > 1 && !it.votable ? h('p', { class: 'feed-hint' }, 'Nach oben wischen für ältere Filme') : null),
+      it.votable ? h('button', { class: 'feed-vote pressable', onclick: () => openVote(it) }, h('span', { html: ICON.heart }), 'Voten') : null,
+      h('div', { class: 'feed-progress' }, ...(it.segs.length ? it.segs : [null]).map(() => h('span', {}, h('i')))))));
   $('feed').scrollTop = 0;
   if (state.tab === 1 && items.length) feedShow(0);
 }
@@ -364,9 +381,112 @@ function feedPause() {
   $('feed-video').pause();
 }
 
-function feedToggle() {
+// Wie bei Storys: rechts tippen = nächster Clip, links = zurück, halten = Pause
+let holdTimer, held = false;
+function feedHold(e) {
+  if (e.button) return;
+  held = false;
+  clearTimeout(holdTimer);
   const v = $('feed-video');
-  if (v.paused) feedPlay(); else v.pause();
+  if (!v.paused) holdTimer = setTimeout(() => { held = true; v.pause(); }, 220);
+  const end = () => {
+    clearTimeout(holdTimer);
+    if (held) feedPlay();
+    window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end);
+  };
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);      // Finger wischt → Feed scrollt
+}
+
+function feedTap(e) {
+  if (held) { held = false; return; }
+  const v = $('feed-video');
+  if (v.paused) return feedPlay();
+  const box = e.currentTarget.getBoundingClientRect();
+  feedSkip((e.clientX - box.left) / box.width < 0.33 ? -1 : 1);
+}
+
+function feedSkip(dir) {
+  const v = $('feed-video');
+  const segs = feedItems[feedIndex]?.segs || [];
+  if (!segs.length) return v.pause();                 // ohne Abschnitte: Tippen pausiert
+  const t = v.currentTime + 0.05;
+  const cur = segs.findLastIndex((s) => s.t <= t);    // −1 = Titelbild
+  if (dir > 0) {
+    if (cur + 1 >= segs.length) return feedEnd();
+    v.currentTime = segs[cur + 1].t + 0.03;
+  } else {
+    const back = cur >= 0 && t - segs[cur].t > 1.5 ? cur : cur - 1;   // erst an den Anfang, dann zurück
+    v.currentTime = back < 0 ? 0 : segs[back].t + 0.03;
+  }
+  feedProgress();
+}
+
+// Film zu Ende: Voting-Übersicht, sonst von vorn
+function feedEnd() {
+  const v = $('feed-video');
+  const it = feedItems[feedIndex];
+  if (state.tab !== 1) return;
+  if (it?.votable) {
+    v.pause();
+    v.currentTime = 0;
+    openVote(it);
+  } else {
+    v.currentTime = 0;
+    feedPlay();
+  }
+}
+
+function feedProgress() {
+  const v = $('feed-video');
+  const bars = $('feed').children[feedIndex]?.querySelectorAll('.feed-progress i');
+  if (!bars || !v.duration) return;
+  const segs = feedItems[feedIndex].segs;
+  bars.forEach((b, i) => {
+    const s = segs[i] || { t: 0, d: v.duration };
+    b.style.transform = `scaleX(${Math.min(Math.max((v.currentTime - s.t) / s.d, 0), 1)})`;
+  });
+}
+
+// ---------- Voting ----------
+function openVote(it) {
+  if (!state.votes) return toast('Das Voting lädt noch. Versuch es gleich nochmal.');
+  feedPause();
+  const { votes, own } = state.votes;
+  const clips = it.segs.filter((c) => c.id);
+  const mine = () => clips.filter((c) => votes.has(c.id)).length;
+  const draw = () => {
+    const left = VOTES_MAX - mine();
+    $('vote-left').textContent = left === 0 ? 'Alle 3 Votes vergeben' : `Noch ${left} ${left === 1 ? 'Vote' : 'Votes'}`;
+    $('vote-grid').replaceChildren(...clips.map((c) => {
+      const me = own.has(c.id), on = votes.has(c.id);
+      const b = h('button', {
+        class: `vote-card pressable${on ? ' on' : ''}`, 'aria-pressed': String(on), disabled: me,
+        'aria-label': `${c.name}${me ? ', dein Clip' : ''}`, onclick: () => toggle(c),
+      },
+        c.thumb ? h('img', { src: `data:image/jpeg;base64,${c.thumb}`, alt: '' }) : null,
+        h('span', { class: 'vote-heart', html: ICON.heart }),
+        h('span', { class: 'vote-name' }, me ? 'Du' : c.name));
+      b.style.setProperty('--c', c.color || '#FFD60A');
+      return b;
+    }));
+  };
+  const toggle = async (c) => {
+    const on = !votes.has(c.id);
+    if (on && mine() >= VOTES_MAX) return toast('Du hast schon 3 Votes vergeben. Tippe einen an, um ihn zurückzunehmen.');
+    if (on) votes.add(c.id); else votes.delete(c.id);   // sofort zeigen
+    draw();
+    try {
+      await api.setVote(c.id, on);
+    } catch (e) {
+      if (on) votes.delete(c.id); else votes.add(c.id);
+      draw();
+      toast(errMsg(e));
+    }
+  };
+  draw();
+  sheets.vote.open();
 }
 
 function updateSoundBtn() {
@@ -388,10 +508,8 @@ $('feed-sound').addEventListener('click', () => {
   const sync = () => $('pane-films').classList.toggle('feed-paused', v.paused && !!v.getAttribute('src'));
   v.addEventListener('play', sync);
   v.addEventListener('pause', sync);
-  v.addEventListener('timeupdate', () => {
-    const bar = $('feed').children[feedIndex]?.querySelector('.feed-progress i');
-    if (bar && v.duration) bar.style.transform = `scaleX(${v.currentTime / v.duration})`;
-  });
+  v.addEventListener('timeupdate', feedProgress);
+  v.addEventListener('ended', feedEnd);
   let t;
   $('feed').addEventListener('scroll', () => {
     clearTimeout(t);
@@ -409,7 +527,11 @@ async function refreshFilms() {
     return renderFilms();
   }
   try {
-    state.films = await api.listFilms(state.roomId);
+    const room = state.roomId;
+    const [films, votes] = await Promise.all([api.listFilms(room), api.myVotes(room).catch(() => null)]);
+    if (room !== state.roomId) return;                // Raum inzwischen gewechselt
+    state.films = films;
+    state.votes = votes && { votes: new Set(votes.votes), own: new Set(votes.own) };
     const first = state.films.days[0] || state.films.years[0];
     if (first) await signedUrl(first.storage_path).catch(() => {});   // vorladen → Start mit Ton
   } catch (e) {
@@ -455,6 +577,7 @@ const sheets = {
   admin: new Sheet($('sheet-admin')),
   code: new Sheet($('sheet-code')),
   times: new Sheet($('sheet-times')),
+  vote: new Sheet($('sheet-vote')),
 };
 const sheetByEl = new Map(Object.values(sheets).map((s) => [s.el, s]));
 document.querySelectorAll('[data-close]').forEach((b) =>
@@ -469,6 +592,7 @@ function openAccount() {
   $('profile-name').textContent = me.name;
   $('profile-role').textContent = me.is_admin ? 'Admin' : 'Mitglied';
   $('btn-admin').hidden = !me.is_admin;
+  renderPush();
 
   $('room-list').replaceChildren(...(me.rooms.length ? me.rooms.map((r) =>
     h('li', {},
@@ -480,11 +604,41 @@ function openAccount() {
   sheets.account.open();
 }
 
+// ---------- Erinnerungen ----------
+function renderPush() {
+  $('push-toggle').checked = pushOn();
+  $('push-mid').checked = pushMid();
+  $('push-mid-row').hidden = !pushOn();
+  $('push-card').hidden = pushOn() || !pushSupported() || Notification.permission === 'denied' || store.get('clips.push.ask') === 'no';
+}
+
+async function togglePush(on) {
+  try {
+    if (!pushSupported()) {
+      throw new Error(isIOS && !isStandalone
+        ? 'Leg Clips zuerst auf den Home-Bildschirm und öffne es von dort.'
+        : 'Dieses Gerät unterstützt keine Erinnerungen (iPhone: ab iOS 16.4).');
+    }
+    if (on) { await enablePush(); toast('Erinnerungen sind an.'); } else { await disablePush(); store.set('clips.push.ask', 'no'); }
+  } catch (e) {
+    toast(errMsg(e), 5000);
+  }
+  renderPush();
+}
+$('push-toggle').addEventListener('change', (e) => togglePush(e.target.checked));
+$('push-yes').addEventListener('click', () => togglePush(true));
+$('push-later').addEventListener('click', () => { store.set('clips.push.ask', 'no'); renderPush(); });
+$('push-mid').addEventListener('change', async (e) => {
+  try { await setPushMid(e.target.checked); } catch (err) { toast(errMsg(err)); }
+  renderPush();
+});
+
 $('btn-room').addEventListener('click', openAccount);
 $('btn-account').addEventListener('click', openAccount);
 $('btn-tutorial').addEventListener('click', () => { sheets.account.close(); openTutorial(); });
 $('btn-admin').addEventListener('click', () => { sheets.account.close(); openAdmin(); });
 $('btn-logout').addEventListener('click', async () => {
+  try { await detachPush(); } catch { /* Gerät war nicht angemeldet */ }
   try { await api.logout(); } catch { /* egal – lokal trotzdem abmelden */ }
   sheets.account.close();
   state.me = null;
@@ -521,7 +675,7 @@ function tourSteps() {
     { target: '#members', radius: 18, title: 'Wer ist dabei?',
       text: 'Hier siehst du, wer heute schon Clips hochgeladen hat. Die Clips selbst bleiben bis zum Tagesfilm geheim.' },
     { target: '.tab[data-tab="1"]', title: 'Filme',
-      text: 'Nach 23 Uhr kommt der Tagesfilm: alle Clips eines Fensters gleichzeitig im Split-Screen. Hier läuft der neueste sofort, nach oben wischen zeigt die letzten 3 Tage. Am Jahresende kommt der Rückblick.' },
+      text: 'Nach 23 Uhr kommt der Tagesfilm: alle Clips nacheinander. Rechts tippen springt weiter, links zurück, halten pausiert. Nach oben wischen zeigt die letzten 3 Tage. Ab 4 Clips votest du am Ende für den Jahresfilm.' },
     { target: '#btn-account', title: 'Dein Account',
       text: admin
         ? 'Profil, Abmelden und diese Tour. Als Admin findest du hier auch „Räume & Accounts“: Räume anlegen, Upload-Zeiten ändern, Leute hinzufügen und Codes erneuern.'
@@ -1062,6 +1216,8 @@ async function enterApp() {
   document.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === '0')));
   await refreshToday();
   refreshFilms();                // Filme im Hintergrund vorladen → Filme-Tab startet sofort mit Ton
+  renderPush();
+  syncPush().catch(() => {});
   if (!state.me.tutorial_seen) setTimeout(openTutorial, 450);
 }
 
@@ -1089,5 +1245,5 @@ if ('serviceWorker' in navigator) {
 
 // Nur lokal beim Entwickeln: Testzugriff ohne Login (auf GitHub Pages nie aktiv)
 if (location.hostname === 'localhost') {
-  window.__clips = { state, renderFilms, setTab, urlCache, show };
+  window.__clips = { state, renderFilms, setTab, urlCache, show, openVote, feedSkip, renderPush };
 }

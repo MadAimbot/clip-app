@@ -81,6 +81,15 @@
               <p class="hero-hint" id="record-hint"></p>
             </div>
 
+            <div class="push-card material" id="push-card" hidden>
+              <p class="push-card-title">Kein Fenster mehr verpassen</p>
+              <p class="push-card-text">Du bekommst eine Nachricht, wenn ein Fenster aufgeht, und 15 Minuten vor Schluss, falls dein Clip noch fehlt.</p>
+              <div class="push-card-btns">
+                <button class="text-btn pressable" id="push-later">Nicht jetzt</button>
+                <button class="text-btn push-card-yes pressable" id="push-yes">Einschalten</button>
+              </div>
+            </div>
+
             <h2 class="section-title">Heute im Raum</h2>
             <ul id="members" class="list material" aria-label="Mitglieder"></ul>
             <p id="no-room" class="empty" hidden>Du bist noch in keinem Raum. Sag dem Admin Bescheid.</p>
@@ -89,7 +98,7 @@
           <!-- Filme -->
           <div class="pane pane-feed" id="pane-films" role="tabpanel" aria-label="Filme">
             <div class="feed" id="feed"></div>
-            <video id="feed-video" playsinline preload="auto" loop hidden></video>
+            <video id="feed-video" playsinline preload="auto" hidden></video>
             <button class="feed-sound glass-btn pressable" id="feed-sound" aria-label="Ton ausschalten" hidden></button>
             <div class="feed-empty" id="films-empty" hidden>
               <p class="feed-empty-title">Noch kein Film</p>
@@ -172,6 +181,11 @@
         </div>
         <h3 class="sheet-section">Räume</h3>
         <ul class="list material" id="room-list"></ul>
+        <h3 class="sheet-section">Erinnerungen</h3>
+        <ul class="list material">
+          <li><label class="switch-row">Fenster beginnt und endet<input type="checkbox" role="switch" class="switch" id="push-toggle"></label></li>
+          <li id="push-mid-row"><label class="switch-row">Auch zur Halbzeit<input type="checkbox" role="switch" class="switch" id="push-mid"></label></li>
+        </ul>
         <ul class="list material list-actions">
           <li><button class="row-btn pressable" id="btn-admin" hidden>
             <span class="row-icon" style="--c:#0A84FF"><svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6z" fill="currentColor"/></svg></span>
@@ -181,6 +195,22 @@
             Tutorial ansehen<svg class="row-chev" viewBox="0 0 8 14"><path d="M1 1l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button></li>
           <li><button class="row-btn row-destructive pressable" id="btn-logout">Abmelden</button></li>
         </ul>
+      </div>
+    </section>
+
+    <!-- Voting -->
+    <section class="sheet sheet-large" id="sheet-vote" hidden role="dialog" aria-modal="true" aria-label="Voting">
+      <div class="sheet-handle">
+        <span class="grabber"></span>
+        <div class="sheet-titlebar">
+          <h2>Die besten Clips</h2>
+          <button class="text-btn pressable" data-close>Fertig</button>
+        </div>
+      </div>
+      <div class="sheet-body">
+        <p class="vote-left" id="vote-left" aria-live="polite"></p>
+        <p class="secondary vote-note">Die Clips mit den meisten Votes kommen in den Jahresfilm. Wer wie gevotet hat, sieht in der App niemand.</p>
+        <div class="vote-grid" id="vote-grid"></div>
       </div>
     </section>
 

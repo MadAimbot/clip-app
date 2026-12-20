@@ -55,8 +55,8 @@ export async function uploadClip(roomId, blob) {
 
 export async function listFilms(roomId) {
   const [days, years] = await Promise.all([
-    sb.from('daily_films').select('day, storage_path, duration_s, participants')
-      .eq('room_id', roomId).order('day', { ascending: false }).limit(60),
+    sb.from('daily_films').select('day, storage_path, duration_s, participants, meta')
+      .eq('room_id', roomId).order('day', { ascending: false }).limit(5),
     sb.from('year_films').select('year, storage_path, duration_s')
       .eq('room_id', roomId).order('year', { ascending: false }),
   ]);
@@ -70,6 +70,15 @@ export async function filmUrl(path) {
   if (error) throw new Error(error.message);
   return data.signedUrl;
 }
+
+export const myVotes = (roomId) => rpc('my_votes', { p_room: roomId });
+export const setVote = (clipId, on) => rpc('set_vote', { p_clip: clipId, p_on: on });
+
+// ---------- Push ----------
+export const pushKey = () => rpc('push_key');
+export const pushSave = (endpoint, p256dh, auth, mid) =>
+  rpc('push_save', { p_endpoint: endpoint, p_p256dh: p256dh, p_auth: auth, p_mid: mid });
+export const pushRemove = (endpoint) => rpc('push_remove', { p_endpoint: endpoint });
 
 // ---------- Admin ----------
 export const adminOverview = () => rpc('admin_overview');
