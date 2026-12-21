@@ -671,7 +671,7 @@ function tourSteps() {
     { target: '.hero-timer', title: 'Countdown',
       text: 'Zeigt, wie lange das Fenster noch offen ist – oder wann das nächste beginnt.' },
     { target: '#btn-record-open', pad: 10, round: true, title: 'Aufnehmen',
-      text: 'Tippen öffnet die Kamera. Der Auslöser nimmt genau 5 Sekunden auf. Oben rechts drehst du die Kamera, unten links wählst du ein Video aus der Mediathek. Pro Fenster gibt’s einen Clip, danach ist er fest. Das Schloss heißt: gerade gesperrt.' },
+      text: 'Tippen öffnet die Kamera. Der Auslöser nimmt genau 5 Sekunden auf. Oben rechts drehst du die Kamera. Videos aus der Mediathek gehen nicht, nur was du gerade aufnimmst. Pro Fenster gibt’s einen Clip, danach ist er fest. Das Schloss heißt: gerade gesperrt.' },
     { target: '#members', radius: 18, title: 'Wer ist dabei?',
       text: 'Hier siehst du, wer heute schon Clips hochgeladen hat. Die Clips selbst bleiben bis zum Tagesfilm geheim.' },
     { target: '.tab[data-tab="1"]', title: 'Filme',
@@ -969,10 +969,18 @@ async function openCamera() {
   await startStream();
 }
 
+// Ersatzknopf (Kamera des Handys) nur zeigen, wenn die Live-Kamera nicht geht
+function showFileFallback(on) {
+  $('btn-cam-file').hidden = !on;
+  $('cam-file-spacer').hidden = on;
+}
+
 async function startStream() {
   stopStream();
   $('cam-error').hidden = true;
+  showFileFallback(false);
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    showFileFallback(true);
     return showCamError('Die Live-Kamera wird hier nicht unterstützt. Nimm deinen Clip über den Knopf unten links auf.');
   }
   try {
@@ -985,6 +993,7 @@ async function startStream() {
     live.classList.toggle('mirrored', facing === 'user');
     await live.play().catch(() => {});
   } catch (err) {
+    showFileFallback(true);
     showCamError(err.name === 'NotAllowedError'
       ? 'Kein Zugriff auf Kamera oder Mikrofon. Erlaube ihn in den Einstellungen – oder nimm den Clip über den Knopf unten links auf.'
       : `Die Kamera konnte nicht starten (${err.name}). Nutze den Knopf unten links.`);
@@ -1143,13 +1152,22 @@ $('btn-retake').addEventListener('click', () => {
 });
 $('btn-upload').addEventListener('click', upload);
 
-// Fallback: Video aus Datei / Systemkamera
-$('btn-cam-file').addEventListener('click', () => { if (recState === 'idle') $('file-input').click(); });
+// Fallback: Kamera des Handys (capture → direkt die Kamera, keine Mediathek)
+const MAX_FILE_AGE_MS = 10 * 60 * 1000;
+$('btn-cam-file').addEventListener('click', () => {
+  if (recState !== 'idle') return;
+  $('file-input').setAttribute('capture', facing === 'user' ? 'user' : 'environment');
+  $('file-input').click();
+});
 $('file-input').addEventListener('change', (e) => {
   const file = e.target.files?.[0];
   e.target.value = '';
   if (!file) return;
-  if (!file.type.startsWith('video/')) return toast('Bitte ein Video auswählen.');
+  if (!file.type.startsWith('video/')) return toast('Bitte ein Video aufnehmen.');
+  // Falls ein Browser doch die Mediathek anbietet: nur frisch aufgenommene Videos
+  if (!file.lastModified || Date.now() - file.lastModified > MAX_FILE_AGE_MS) {
+    return toast('Nur Videos, die du gerade aufnimmst. Aus der Mediathek geht nicht.', 4500);
+  }
   if (file.size > 50 * 1024 * 1024) return toast('Das Video ist zu groß (max. 50 MB).');
   const probe = document.createElement('video');
   probe.preload = 'metadata';
@@ -1245,5 +1263,5 @@ if ('serviceWorker' in navigator) {
 
 // Nur lokal beim Entwickeln: Testzugriff ohne Login (auf GitHub Pages nie aktiv)
 if (location.hostname === 'localhost') {
-  window.__clips = { state, renderFilms, setTab, urlCache, show, openVote, feedSkip, renderPush };
+  window.__clips = { state, renderFilms, setTab, urlCache, show, openVote, feedSkip, renderPush, startStream };
 }

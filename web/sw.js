@@ -1,7 +1,7 @@
 // Service Worker – macht die Web-App installierbar.
 // Zeigt außerdem die Push-Erinnerungen an (unten).
 
-const CACHE = 'clips-v8';
+const CACHE = 'clips-v9';
 const ASSETS = ['./', 'index.html', 'style.css', 'app.js', 'api.js', 'config.js', 'spring.js', 'sheet.js', 'tour.js', 'push.js',
   'manifest.webmanifest', 'icon.svg', 'apple-touch-icon.png'];
 
