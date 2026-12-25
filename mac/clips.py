@@ -399,18 +399,21 @@ def cut_pending(sb, root=None, wait_h=0.0):
     todo = cuttable_days(sb, wait_h)
     if not todo:
         log("Nichts zu schneiden.")
+    failed = 0
     for room_id, day_s in todo:
         try:
             cut_day(sb, room_id, dt.date.fromisoformat(day_s), root)
         except Exception as e:  # ein kaputter Tag soll die anderen nicht blockieren
             fail(f"Schnitt {day_s}", e)
+            failed += 1
+    return failed
 
 
 def cut_day(sb, room_id, day: dt.date, root=None):
     room = sb.select("rooms", f"id=eq.{room_id}&select=id,name")[0]
     members_count = len(sb.select("room_members", f"room_id=eq.{room_id}&select=account_id"))
     rows = sb.select("clips", f"room_id=eq.{room_id}&day=eq.{day}"
-                              f"&select=id,slot,storage_path,cut_at,archived_at,account:accounts(name,color)")
+                              f"&select=id,slot,storage_path,cut_at,archived_at,account:accounts!clips_account_id_fkey(name,color)")
     with tempfile.TemporaryDirectory(prefix="clips_cut_") as tmp:
         tmp = Path(tmp)
         by_slot, used, skipped = {}, [], 0
@@ -467,7 +470,7 @@ def archive_day(sb, root: Path, f):
     day_dir = day_dir_for(root, room["name"], day)
     day_dir.mkdir(parents=True, exist_ok=True)
     rows = sb.select("clips", f"room_id=eq.{room['id']}&day=eq.{day}&cut_at=not.is.null"
-                              f"&select=id,slot,storage_path,archived_at,account:accounts(name,color)")
+                              f"&select=id,slot,storage_path,archived_at,account:accounts!clips_account_id_fkey(name,color)")
     files, fresh = {}, []
     for r in rows:
         local = find_local(day_dir, clip_base(r))
@@ -751,8 +754,10 @@ def main():
                 build_year(sb, archive_root(env), room, args.start, args.end)
         return
     if args.cmd == "cut":                 # GitHub: nur schneiden + aufräumen
-        cut_pending(sb)
+        failed = cut_pending(sb)
         cleanup_old_films(sb)
+        if failed:                        # Lauf rot markieren, sonst fällt es niemandem auf
+            sys.exit(1)
         return
     root = archive_root(env)              # Mac: Ersatz-Schnitt, Archiv
     cut_pending(sb, root, wait_h=CUT_FALLBACK_H)
